@@ -12,6 +12,21 @@ import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 
 const FRAME_URL = './plotos_modal_frame.glb';
 
+// Clear opening of the frame (world units), from the Inner_Trim geometry.
+// z = 0 is the aperture plane.
+const APERTURE = {
+  left: -1.06,
+  right: 1.06,
+  bottom: 0.29,
+  top: 1.67,
+};
+// Outer frame bounds, used to fit the camera so the whole frame is visible.
+const FRAME_HALF_W = 1.52;
+const FRAME_HALF_H = 1.12;
+const FRAME_CY = 1.1;
+// Fraction of the stage the frame fills (slightly inside the edges).
+const FRAME_FILL = 0.97;
+
 function makeGlowTexture() {
   const size = 128;
   const c = document.createElement('canvas');
@@ -37,12 +52,170 @@ export function createModalFrame({ trigger, canOpen, isScreenHit } = {}) {
     <div class="modal-backdrop" data-close></div>
     <div class="modal-stage" role="dialog" aria-modal="true" aria-label="Fantasy frame">
       <canvas class="modal-canvas"></canvas>
+      <div class="modal-content">
+        <div class="modal-webapp">
+          <div class="modal-webapp-bar">
+            <span class="modal-webapp-dot"></span>
+            <span class="modal-webapp-dot"></span>
+            <span class="modal-webapp-dot"></span>
+            <span class="modal-webapp-title">Career Academy</span>
+          </div>
+          <div class="modal-webapp-body">
+            <div class="calc" role="application" aria-label="Calculator">
+              <div class="calc-display">
+                <span class="calc-expression"></span>
+                <span class="calc-value">0</span>
+              </div>
+              <div class="calc-keys">
+                <button type="button" class="calc-key calc-key--fn" data-action="clear">C</button>
+                <button type="button" class="calc-key calc-key--fn" data-action="back">⌫</button>
+                <button type="button" class="calc-key calc-key--fn" data-action="percent">%</button>
+                <button type="button" class="calc-key calc-key--op" data-op="/">÷</button>
+
+                <button type="button" class="calc-key" data-digit="7">7</button>
+                <button type="button" class="calc-key" data-digit="8">8</button>
+                <button type="button" class="calc-key" data-digit="9">9</button>
+                <button type="button" class="calc-key calc-key--op" data-op="*">×</button>
+
+                <button type="button" class="calc-key" data-digit="4">4</button>
+                <button type="button" class="calc-key" data-digit="5">5</button>
+                <button type="button" class="calc-key" data-digit="6">6</button>
+                <button type="button" class="calc-key calc-key--op" data-op="-">−</button>
+
+                <button type="button" class="calc-key" data-digit="1">1</button>
+                <button type="button" class="calc-key" data-digit="2">2</button>
+                <button type="button" class="calc-key" data-digit="3">3</button>
+                <button type="button" class="calc-key calc-key--op" data-op="+">+</button>
+
+                <button type="button" class="calc-key calc-key--fn" data-action="negate">±</button>
+                <button type="button" class="calc-key" data-digit="0">0</button>
+                <button type="button" class="calc-key" data-action="dot">.</button>
+                <button type="button" class="calc-key calc-key--equals" data-action="equals">=</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
     </div>
   `;
   document.body.appendChild(overlay);
 
   const stage = overlay.querySelector('.modal-stage');
   const canvas = overlay.querySelector('.modal-canvas');
+
+  // --- Simple calculator ------------------------------------------------
+  const calcValueEl = overlay.querySelector('.calc-value');
+  const calcExprEl = overlay.querySelector('.calc-expression');
+  const calcKeys = overlay.querySelector('.calc-keys');
+
+  const calc = { cur: '0', acc: null, op: null, waiting: false, expr: '' };
+
+  const OP_SYMBOL = { '+': '+', '-': '−', '*': '×', '/': '÷' };
+
+  function calcFmt(n) {
+    if (!Number.isFinite(n)) return 'Error';
+    const r = Math.round(n * 1e10) / 1e10;
+    if (Math.abs(r) >= 1e12) return r.toExponential(6);
+    return String(r);
+  }
+
+  function calcRender() {
+    calcValueEl.textContent = calc.cur;
+    calcExprEl.textContent = calc.expr;
+  }
+
+  function calcApply(a, b, op) {
+    if (op === '+') return a + b;
+    if (op === '-') return a - b;
+    if (op === '*') return a * b;
+    if (op === '/') return b === 0 ? NaN : a / b;
+    return b;
+  }
+
+  function calcInputDigit(d) {
+    if (calc.cur === 'Error') calc.cur = '0';
+    if (calc.waiting) {
+      calc.cur = d;
+      calc.waiting = false;
+    } else {
+      const digits = calc.cur.replace(/[-.]/g, '').length;
+      if (digits >= 12) return;
+      calc.cur = calc.cur === '0' ? d : calc.cur + d;
+    }
+  }
+
+  function calcInputDot() {
+    if (calc.waiting) {
+      calc.cur = '0.';
+      calc.waiting = false;
+    } else if (!calc.cur.includes('.')) {
+      calc.cur += '.';
+    }
+  }
+
+  function calcClear() {
+    calc.cur = '0';
+    calc.acc = null;
+    calc.op = null;
+    calc.waiting = false;
+    calc.expr = '';
+  }
+
+  function calcBack() {
+    if (calc.waiting) return;
+    calc.cur = calc.cur.length > 1 ? calc.cur.slice(0, -1) : '0';
+    if (calc.cur === '-' || calc.cur === '') calc.cur = '0';
+  }
+
+  function calcNegate() {
+    if (calc.cur === '0' || calc.cur === 'Error') return;
+    calc.cur = calc.cur.startsWith('-') ? calc.cur.slice(1) : '-' + calc.cur;
+  }
+
+  function calcPercent() {
+    calc.cur = calcFmt(parseFloat(calc.cur) / 100);
+  }
+
+  function calcChooseOp(nextOp) {
+    const input = parseFloat(calc.cur);
+    if (calc.acc === null) {
+      calc.acc = input;
+    } else if (!calc.waiting) {
+      const result = calcApply(calc.acc, input, calc.op);
+      calc.acc = Number.isFinite(result) ? result : calc.acc;
+      calc.cur = calcFmt(calc.acc);
+    }
+    calc.op = nextOp;
+    calc.waiting = true;
+    calc.expr = `${calcFmt(calc.acc)} ${OP_SYMBOL[nextOp]}`;
+  }
+
+  function calcEquals() {
+    if (calc.op === null || calc.acc === null) return;
+    const input = parseFloat(calc.cur);
+    const result = calcApply(calc.acc, input, calc.op);
+    calc.expr = `${calcFmt(calc.acc)} ${OP_SYMBOL[calc.op]} ${calcFmt(input)} =`;
+    calc.cur = calcFmt(result);
+    calc.acc = null;
+    calc.op = null;
+    calc.waiting = true;
+  }
+
+  calcKeys.addEventListener('click', (e) => {
+    const btn = e.target.closest('button');
+    if (!btn) return;
+    if (btn.dataset.digit !== undefined) calcInputDigit(btn.dataset.digit);
+    else if (btn.dataset.op) calcChooseOp(btn.dataset.op);
+    else if (btn.dataset.action === 'clear') calcClear();
+    else if (btn.dataset.action === 'back') calcBack();
+    else if (btn.dataset.action === 'percent') calcPercent();
+    else if (btn.dataset.action === 'negate') calcNegate();
+    else if (btn.dataset.action === 'dot') calcInputDot();
+    else if (btn.dataset.action === 'equals') calcEquals();
+    calcRender();
+  });
+
+  calcRender();
 
   // --- Renderer / scene -------------------------------------------------
   const renderer = new THREE.WebGLRenderer({
@@ -325,19 +498,46 @@ export function createModalFrame({ trigger, canOpen, isScreenHit } = {}) {
   );
 
   // --- Layout / responsive fit ------------------------------------------
+  const content = overlay.querySelector('.modal-content');
+
+  function projectToStage(x, y, z) {
+    const v = new THREE.Vector3(x, y, z).project(camera);
+    return {
+      x: (v.x * 0.5 + 0.5) * stage.clientWidth,
+      y: (-v.y * 0.5 + 0.5) * stage.clientHeight,
+    };
+  }
+
+  // Pin the HTML page exactly onto the frame's aperture so it never covers
+  // the columns, and grows/shrinks with the frame.
+  function layoutContent() {
+    if (!content) return;
+    const bl = projectToStage(APERTURE.left, APERTURE.bottom, 0);
+    const tr = projectToStage(APERTURE.right, APERTURE.top, 0);
+    content.style.left = `${bl.x}px`;
+    content.style.top = `${tr.y}px`;
+    content.style.width = `${Math.max(tr.x - bl.x, 1)}px`;
+    content.style.height = `${Math.max(bl.y - tr.y, 1)}px`;
+  }
+
   function resize() {
     const w = Math.max(stage.clientWidth, 1);
     const h = Math.max(stage.clientHeight, 1);
     renderer.setSize(w, h, false);
     camera.aspect = w / h;
 
-    // Fit the frame (about 3.05 wide × 2.25 tall), filling most of the stage.
+    // Fit the whole frame to the stage, as large as it can be without
+    // clipping the finials.
     const vFov = THREE.MathUtils.degToRad(camera.fov);
-    const fitH = (2.42 * 0.5) / Math.tan(vFov * 0.5);
-    const fitW = (3.3 * 0.5) / (Math.tan(vFov * 0.5) * camera.aspect);
-    camera.position.set(0, 1.13, Math.max(fitH, fitW) + 0.3);
-    camera.lookAt(0, 1.1, 0);
+    const tanHalf = Math.tan(vFov * 0.5);
+    const fitH = FRAME_HALF_H / (tanHalf * FRAME_FILL);
+    const fitW = FRAME_HALF_W / (tanHalf * camera.aspect * FRAME_FILL);
+    const dist = Math.max(fitH, fitW) + 0.04;
+    camera.position.set(0, FRAME_CY, dist);
+    camera.lookAt(0, FRAME_CY, 0);
     camera.updateProjectionMatrix();
+
+    layoutContent();
   }
 
   const ro = new ResizeObserver(resize);
@@ -412,7 +612,26 @@ export function createModalFrame({ trigger, canOpen, isScreenHit } = {}) {
   stage.addEventListener('click', (e) => e.stopPropagation());
 
   window.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape' && isOpen) close();
+    if (!isOpen) return;
+    if (e.key === 'Escape') {
+      close();
+      return;
+    }
+    // Calculator keyboard support while the modal is open.
+    if (/^[0-9]$/.test(e.key)) calcInputDigit(e.key);
+    else if (e.key === '.' || e.key === ',') calcInputDot();
+    else if (e.key === '+' || e.key === '-' || e.key === '*' || e.key === '/') calcChooseOp(e.key);
+    else if (e.key === 'Enter' || e.key === '=') {
+      e.preventDefault();
+      calcEquals();
+    } else if (e.key === 'Backspace') {
+      calcBack();
+    } else if (e.key === 'Delete' || e.key.toLowerCase() === 'c') {
+      calcClear();
+    } else {
+      return;
+    }
+    calcRender();
   });
 
   // --- Animation loop ----------------------------------------------------
@@ -432,11 +651,11 @@ export function createModalFrame({ trigger, canOpen, isScreenHit } = {}) {
 
     if (!isOpen && presence <= 0.001) return;
 
-    // Settle the frame as it appears (a touch of depth + lift).
-    const settle = 1 - Math.pow(1 - presence, 3);
-    frameGroup.scale.setScalar(0.9 + 0.1 * settle);
-    frameGroup.rotation.y = -0.16 * (1 - settle);
-    frameGroup.position.y = -0.12 * (1 - settle);
+    // Keep the frame fixed so the HTML aperture stays perfectly aligned.
+    // The entrance motion is handled by the stage's CSS transform instead.
+    frameGroup.scale.setScalar(1);
+    frameGroup.rotation.y = 0;
+    frameGroup.position.y = 0;
 
     shimmerTime.value = elapsed;
     edgeGlowMat.uniforms.uTime.value = elapsed;

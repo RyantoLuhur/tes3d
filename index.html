@@ -130,6 +130,45 @@
 
     <!-- First Person Crosshair -->
     <div id="fps-crosshair" class="fps-crosshair hidden" aria-hidden="true"></div>
+
+    <!-- Teleport: click a place name to jump there instantly -->
+    <nav class="teleport-panel" aria-label="Teleport">
+      <span class="teleport-title">Teleport</span>
+      <div class="teleport-list">
+        <button class="teleport-btn" type="button" data-teleport="spawn">
+          <span class="teleport-dot"></span>Spawn Plaza
+        </button>
+        <button class="teleport-btn" type="button" data-teleport="academy">
+          <span class="teleport-dot"></span>Career Academy
+        </button>
+        <button class="teleport-btn" type="button" data-teleport="explore">
+          <span class="teleport-dot"></span>Explore Pavilion
+        </button>
+        <button class="teleport-btn" type="button" data-teleport="bridgeNorth">
+          <span class="teleport-dot"></span>North Bridge
+        </button>
+        <button class="teleport-btn" type="button" data-teleport="bridgeEast">
+          <span class="teleport-dot"></span>East Bridge
+        </button>
+      </div>
+    </nav>
+    <div id="teleport-flash" class="teleport-flash" aria-hidden="true"></div>
+    <span id="teleport-toast" class="teleport-toast" aria-live="polite"></span>
+
+    <!-- Chat: press Enter to talk, bubbles float above the avatar -->
+    <div id="chat-bubble-layer" class="chat-bubble-layer" aria-live="polite"></div>
+    <div id="chat-composer" class="chat-composer hidden">
+      <span class="chat-composer-label">Enter</span>
+      <input
+        id="chat-input"
+        class="chat-input"
+        type="text"
+        maxlength="120"
+        placeholder="Type a message and press Enter…"
+        autocomplete="off"
+        spellcheck="false"
+      />
+    </div>
   </main>
 
   <script type="module" src="./main.js"></script>

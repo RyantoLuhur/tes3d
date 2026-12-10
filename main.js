@@ -126,6 +126,7 @@ const CHARACTER_HEIGHT = 0.9; // ~1.8m in the explore pavilion's units
 const EYE_HEIGHT = CHARACTER_HEIGHT * 0.9;
 const characterGroup = new THREE.Group();
 characterGroup.position.set(0, 0, -1.8);
+const spawnPoint = new THREE.Vector3(0, 0, -1.8);
 
 const ringGeo = new THREE.RingGeometry(0.16, 0.21, 32);
 const ringMat = new THREE.MeshBasicMaterial({
@@ -375,6 +376,8 @@ const GRAVITY = -14.0;
 const JUMP_FORCE = 4.6;
 
 window.addEventListener('keydown', (e) => {
+  // Never let WASD/jump fire while the user is typing in a field.
+  if (isTypingTarget(e.target)) return;
   const k = e.key.toLowerCase();
   if (k === 'w' || e.key === 'ArrowUp') keys.w = true;
   if (k === 's' || e.key === 'ArrowDown') keys.s = true;
@@ -1368,6 +1371,7 @@ Promise.all([
   const groundHits = raycaster.intersectObjects(pavilionMeshes, false);
   if (groundHits.length > 0) groundY = groundHits[0].point.y;
   characterGroup.position.set(spawnWorld.x, groundY + 0.01, spawnWorld.z);
+  spawnPoint.copy(characterGroup.position);
 
   setCameraPreset('iso');
   setTimeOfDay(parseFloat(timeSlider.value));
@@ -1525,6 +1529,102 @@ modeButtons.forEach((btn) => {
     btn.classList.add('active');
     setExploreMode(btn.dataset.mode);
   });
+});
+
+// --- Teleport: click a place name to jump the avatar there ---
+const TELEPORT_SPOTS = {
+  spawn: { name: 'Spawn Plaza', x: SPAWN_CENTER_X, z: SPAWN_CENTER_Z + 3.0, look: 'academy' },
+  academy: { name: 'Career Academy', x: 0, z: ACADEMY_CENTER_Z + 2.4, look: 'academy' },
+  explore: { name: 'Explore Pavilion', x: EXPLORE_CENTER_X - 1.6, z: 0, look: 'explore' },
+  bridgeNorth: { name: 'North Bridge', x: 0, z: -13, look: 'academy' },
+  bridgeEast: { name: 'East Bridge', x: 13, z: 0, look: 'explore' },
+};
+
+const teleportButtons = document.querySelectorAll('.teleport-btn');
+const teleportFlash = document.getElementById('teleport-flash');
+const teleportToast = document.getElementById('teleport-toast');
+let teleportToastTimer = 0;
+
+function playTeleportFlash() {
+  if (!teleportFlash) return;
+  teleportFlash.classList.remove('is-active');
+  // Force a reflow so the animation can restart on rapid clicks.
+  void teleportFlash.offsetWidth;
+  teleportFlash.classList.add('is-active');
+}
+
+function showTeleportToast(name) {
+  if (!teleportToast) return;
+  teleportToast.textContent = `Teleported to ${name}`;
+  teleportToast.classList.add('is-visible');
+  clearTimeout(teleportToastTimer);
+  teleportToastTimer = window.setTimeout(() => {
+    teleportToast.classList.remove('is-visible');
+  }, 1800);
+}
+
+function frameCameraOnCharacter(spot) {
+  const r = Math.max(modelRadius, 8);
+  if (exploreMode === 'fps') {
+    camera.position.set(
+      characterGroup.position.x,
+      characterGroup.position.y + EYE_HEIGHT,
+      characterGroup.position.z
+    );
+    const lookX = spot.look === 'explore' ? EXPLORE_CENTER_X : 0;
+    const lookZ = spot.look === 'explore' ? 0 : ACADEMY_CENTER_Z;
+    camera.lookAt(lookX, characterGroup.position.y + EYE_HEIGHT, lookZ);
+    return;
+  }
+
+  if (exploreMode === 'top') {
+    controls.target.set(
+      characterGroup.position.x,
+      characterGroup.position.y + 0.4,
+      characterGroup.position.z
+    );
+    camera.position.set(
+      characterGroup.position.x,
+      characterGroup.position.y + 4.5,
+      characterGroup.position.z + 5.5
+    );
+    controls.update();
+    return;
+  }
+
+  // Orbit mode: frame the avatar from a pleasant isometric angle.
+  controls.target.set(
+    characterGroup.position.x,
+    characterGroup.position.y + 0.8,
+    characterGroup.position.z
+  );
+  camera.position.set(
+    characterGroup.position.x + r * 0.95,
+    characterGroup.position.y + r * 0.7,
+    characterGroup.position.z + r * 1.05
+  );
+  controls.update();
+}
+
+function teleportTo(key) {
+  const spot = TELEPORT_SPOTS[key];
+  if (!spot || pavilionMeshes.length === 0) return;
+
+  playTeleportFlash();
+
+  // Drop onto the real surface at the destination.
+  let groundY = getGroundHeight(spot.x, spot.z, DECK_Y + 1.0);
+  if (!(groundY > 1.0)) groundY = DECK_Y;
+  characterGroup.position.set(spot.x, groundY + 0.01, spot.z);
+  velocityY = 0;
+  isGrounded = true;
+
+  frameCameraOnCharacter(spot);
+  showTeleportToast(spot.name);
+}
+
+teleportButtons.forEach((btn) => {
+  btn.addEventListener('click', () => teleportTo(btn.dataset.teleport));
 });
 
 // --- Time of Day Slider (06:00 Pagi -> 22:00 Malam) ---
@@ -1797,6 +1897,31 @@ function collidesWithBuilding(x, z, dx, dz) {
   return rayHitsBuilding(x - dx, baseY + STEP_UP + 0.15, z - dz, dx, dz);
 }
 
+// Invisible guard around the walkable world. It is built from the three
+// island discs plus the two bridge corridors, so the character can never
+// step into the void and there are no seams between a bridge and an island.
+const WALK_DISCS = [
+  { x: SPAWN_CENTER_X, z: SPAWN_CENTER_Z, r: 6.95 },
+  { x: 0, z: ACADEMY_CENTER_Z, r: 6.95 },
+  { x: EXPLORE_CENTER_X, z: 0, r: 6.95 },
+];
+const WALK_CORRIDORS = [
+  { x0: -1.45, x1: 1.45, z0: ACADEMY_CENTER_Z, z1: SPAWN_CENTER_Z },
+  { x0: 0, x1: EXPLORE_CENTER_X, z0: -1.45, z1: 1.45 },
+];
+
+function hasSupportAt(x, z) {
+  for (const d of WALK_DISCS) {
+    const dx = x - d.x;
+    const dz = z - d.z;
+    if (dx * dx + dz * dz <= d.r * d.r) return true;
+  }
+  for (const c of WALK_CORRIDORS) {
+    if (x >= c.x0 && x <= c.x1 && z >= c.z0 && z <= c.z1) return true;
+  }
+  return false;
+}
+
 function moveWithCollision(dx, dz) {
   const curX = characterGroup.position.x;
   const curZ = characterGroup.position.z;
@@ -1804,10 +1929,18 @@ function moveWithCollision(dx, dz) {
   let nextX = curX;
   let nextZ = curZ;
 
-  if (dx !== 0 && !collidesWithBuilding(curX + dx, curZ, dx, 0)) {
+  if (
+    dx !== 0 &&
+    !collidesWithBuilding(curX + dx, curZ, dx, 0) &&
+    hasSupportAt(curX + dx, curZ)
+  ) {
     nextX = curX + dx;
   }
-  if (dz !== 0 && !collidesWithBuilding(nextX, curZ + dz, 0, dz)) {
+  if (
+    dz !== 0 &&
+    !collidesWithBuilding(nextX, curZ + dz, 0, dz) &&
+    hasSupportAt(nextX, curZ + dz)
+  ) {
     nextZ = curZ + dz;
   }
 
@@ -1829,10 +1962,19 @@ function getGroundHeight(x, z, currentY) {
   if (hits.length > 0) {
     return hits[0].point.y;
   }
-  return 0;
+  // No floor found: stay at deck level rather than sinking into the void.
+  return pavilionFloorY || 0;
 }
 
 function updateCharacterMovement(dt) {
+  // Safety net: if the avatar somehow falls off the floating world, put it
+  // back on the spawn plaza instead of plummeting forever.
+  if (characterGroup.position.y < -8) {
+    characterGroup.position.copy(spawnPoint);
+    velocityY = 0;
+    isGrounded = true;
+  }
+
   const groundY = getGroundHeight(
     characterGroup.position.x,
     characterGroup.position.z,
@@ -1978,6 +2120,129 @@ const modalFrame = createModalFrame({
   isScreenHit: pickModalScreen,
 });
 
+/* ---------------------------------------------------------------------------
+   Chat — press Enter to open the composer, Enter again to send.
+   A speech bubble pops above the avatar's head and fades after 5 seconds.
+   ------------------------------------------------------------------------- */
+const chatBubbleLayer = document.getElementById('chat-bubble-layer');
+const chatComposer = document.getElementById('chat-composer');
+const chatInput = document.getElementById('chat-input');
+const chatBubbles = [];
+const CHAT_BUBBLE_LIFE = 5000;
+const chatHeadVec = new THREE.Vector3();
+
+function isTypingTarget(el) {
+  return !!el && (
+    el.tagName === 'INPUT' ||
+    el.tagName === 'TEXTAREA' ||
+    el.tagName === 'SELECT' ||
+    el.isContentEditable
+  );
+}
+
+function chatComposerOpen() {
+  return !!chatComposer && !chatComposer.classList.contains('hidden');
+}
+
+function showChatComposer() {
+  if (!chatComposer || chatComposerOpen()) {
+    if (chatInput) chatInput.focus();
+    return;
+  }
+  chatComposer.classList.remove('hidden');
+  // Next frame so the CSS transition (and focus) play nicely.
+  requestAnimationFrame(() => {
+    chatComposer.classList.add('is-active');
+    if (chatInput) chatInput.focus();
+  });
+}
+
+function hideChatComposer() {
+  if (!chatComposer) return;
+  chatComposer.classList.remove('is-active');
+  chatComposer.classList.add('hidden');
+  if (chatInput) {
+    chatInput.value = '';
+    chatInput.blur();
+  }
+}
+
+function placeChatBubble(bubble) {
+  const rect = renderer.domElement.getBoundingClientRect();
+  chatHeadVec.set(
+    characterGroup.position.x,
+    characterGroup.position.y + CHARACTER_HEIGHT + 0.55,
+    characterGroup.position.z
+  );
+  chatHeadVec.project(camera);
+  const x = rect.left + (chatHeadVec.x * 0.5 + 0.5) * rect.width;
+  const y = rect.top + (-chatHeadVec.y * 0.5 + 0.5) * rect.height;
+  bubble.el.style.left = `${x}px`;
+  bubble.el.style.top = `${y}px`;
+  // Hide when the head goes behind the camera.
+  bubble.el.style.visibility = chatHeadVec.z > 1 ? 'hidden' : 'visible';
+}
+
+function spawnChatBubble(text) {
+  const el = document.createElement('div');
+  el.className = 'chat-bubble';
+  el.textContent = text;
+  chatBubbleLayer.appendChild(el);
+  const bubble = { el, born: performance.now(), leaving: false };
+  chatBubbles.push(bubble);
+  placeChatBubble(bubble);
+  requestAnimationFrame(() => el.classList.add('is-visible'));
+}
+
+function updateChatBubbles() {
+  if (chatBubbles.length === 0) return;
+  const now = performance.now();
+  for (let i = chatBubbles.length - 1; i >= 0; i--) {
+    const b = chatBubbles[i];
+    const age = now - b.born;
+    if (age >= CHAT_BUBBLE_LIFE) {
+      if (!b.leaving) {
+        b.leaving = true;
+        b.el.classList.remove('is-visible');
+      }
+      if (age >= CHAT_BUBBLE_LIFE + 380) {
+        b.el.remove();
+        chatBubbles.splice(i, 1);
+        continue;
+      }
+    }
+    placeChatBubble(b);
+  }
+}
+
+window.addEventListener('keydown', (e) => {
+  if (e.key !== 'Enter') return;
+  // The calculator owns Enter while the modal is open.
+  if (document.querySelector('.modal-overlay.is-open')) return;
+
+  if (isTypingTarget(e.target)) {
+    if (e.target !== chatInput) return;
+    e.preventDefault();
+    const text = chatInput.value.trim();
+    if (!text) {
+      hideChatComposer();
+      return;
+    }
+    spawnChatBubble(text);
+    hideChatComposer();
+    return;
+  }
+
+  e.preventDefault();
+  showChatComposer();
+});
+
+window.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && chatComposerOpen()) {
+    hideChatComposer();
+  }
+});
+
 function animate() {
   if (!renderLoopActive) return;
   requestAnimationFrame(animate);
@@ -2010,6 +2275,7 @@ function animate() {
   }
 
   updateCharacterPresentation(dt);
+  updateChatBubbles();
 
   if (charMixer) {
     charMixer.update(dt);
