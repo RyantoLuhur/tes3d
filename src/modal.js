@@ -10,7 +10,7 @@ import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
    The central aperture is never drawn over — only the border is lit.
    ------------------------------------------------------------------------- */
 
-const FRAME_URL = './plotos_modal_frame.glb';
+const FRAME_URL = './assets/plotos_modal_frame.glb';
 
 // Clear opening of the frame (world units), from the Inner_Trim geometry.
 // z = 0 is the aperture plane.

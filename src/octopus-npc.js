@@ -103,7 +103,7 @@ export function createOctopusNPC({
 
   const loader = new GLTFLoader();
   loader.load(
-    './Octopus_toy.glb',
+    './assets/Octopus_toy.glb',
     (gltf) => {
       if (disposed) return;
       gltf.scene.traverse((child) => {

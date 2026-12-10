@@ -1269,12 +1269,12 @@ function collectScreenMeshes(root, names) {
 }
 
 Promise.all([
-  loadGLBAsync('./explore.glb'),
-  loadGLBAsync('./futuristic_career_academy.glb'),
-  loadGLBAsync('./spawn_plaza.glb'),
-  loadGLBAsync('./pastel_cloud_bridge.glb'),
-  loadGLBAsync('./sky_spa_island.glb'),
-  loadGLBAsync('./plotos_floating_hub.glb'),
+  loadGLBAsync('./assets/explore.glb'),
+  loadGLBAsync('./assets/futuristic_career_academy.glb'),
+  loadGLBAsync('./assets/spawn_plaza.glb'),
+  loadGLBAsync('./assets/pastel_cloud_bridge.glb'),
+  loadGLBAsync('./assets/sky_spa_island.glb'),
+  loadGLBAsync('./assets/plotos_floating_hub.glb'),
 ]).then(([exploreGltf, academyGltf, spawnGltf, bridgeGltf, spaGltf, hubGltf]) => {
   const missing = [];
   if (!exploreGltf?.scene) missing.push('explore.glb');
@@ -1557,7 +1557,7 @@ Promise.all([
 
 // --- Load Character GLB (celestial_girl_rigged_nostaff.glb) & Animations ---
 gltfLoader.load(
-  './celestial_girl_rigged_nostaff.glb',
+  './assets/celestial_girl_rigged_nostaff.glb',
   (gltf) => {
     charModel = gltf.scene;
     const box = new THREE.Box3().setFromObject(charModel);
