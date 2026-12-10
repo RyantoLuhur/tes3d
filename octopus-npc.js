@@ -15,7 +15,7 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
    The texture/material/UVs are untouched, so the original toy look survives.
    ------------------------------------------------------------------------- */
 
-const TARGET_HEIGHT = 0.62;      // how tall the toy reads in world units
+const TARGET_HEIGHT = 0.40;      // how tall the toy reads in world units
 const HOVER_BASE = 0.42;         // resting gap under the body centre
 
 function rand(a, b) {
@@ -53,6 +53,15 @@ export function createOctopusNPC({
   const shadow = createSoftShadow();
   shadow.position.set(anchor.x, groundY + 0.02, anchor.z);
   scene.add(shadow);
+
+  // Invisible collision box so the avatar can't walk through the octopus.
+  const collisionBox = new THREE.Mesh(
+    new THREE.BoxGeometry(0.5, 0.45, 0.5),
+    new THREE.MeshBasicMaterial({ transparent: true, opacity: 0 })
+  );
+  collisionBox.position.set(anchor.x, groundY + HOVER_BASE + 0.15, anchor.z);
+  collisionBox.name = 'OctopusCollision';
+  scene.add(collisionBox);
 
   const uniforms = {
     uTime: { value: 0 },
@@ -226,9 +235,12 @@ export function createOctopusNPC({
     disposed = true;
     scene.remove(group);
     scene.remove(shadow);
+    scene.remove(collisionBox);
     shadow.geometry.dispose();
     shadow.material.map?.dispose();
     shadow.material.dispose();
+    collisionBox.geometry.dispose();
+    collisionBox.material.dispose();
     if (mesh) {
       mesh.geometry.dispose();
       mat?.dispose();
@@ -238,6 +250,7 @@ export function createOctopusNPC({
 
   return {
     group,
+    collisionBox,
     update,
     setAnchor,
     dispose,

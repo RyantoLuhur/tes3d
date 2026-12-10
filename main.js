@@ -1450,7 +1450,7 @@ Promise.all([
   });
 
   // Cute floating octopus companion beside the spawn plaza. It hovers,
-  // wobbles its tentacles and gently follows the avatar around its home leash.
+  // wobbles its tentacles and bounces in-place. User can't walk through it.
   if (octopusNPC) {
     octopusNPC.dispose();
     octopusNPC = null;
@@ -1460,6 +1460,9 @@ Promise.all([
     anchor: new THREE.Vector3(SPAWN_CENTER_X + 1.7, 0, SPAWN_CENTER_Z + 2.6),
     groundY: DECK_Y,
   });
+  if (octopusNPC.collisionBox) {
+    pavilionMeshes.push(octopusNPC.collisionBox);
+  }
 
   if (new URLSearchParams(window.location.search).has('debug')) {
     window.__TES3D_VFX__ = fantasyVFX;
