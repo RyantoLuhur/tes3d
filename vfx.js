@@ -94,6 +94,7 @@ export function createFantasyVFX({
   renderer,
   pavilion,
   floorY,
+  entrance = null,
   getNight = () => 0,
 }) {
   const root = new THREE.Group();
@@ -112,12 +113,22 @@ export function createFantasyVFX({
   const bottomY = bounds.min.y;
 
   const gateNode = pavilion.getObjectByName('Entrance_Gate_Arch');
-  const gateBox = gateNode
-    ? new THREE.Box3().setFromObject(gateNode)
-    : new THREE.Box3(
-        new THREE.Vector3(-1.2, floorY, bounds.min.z),
-        new THREE.Vector3(1.2, floorY + 2.4, bounds.min.z + 1)
-      );
+  let gateBox;
+  if (gateNode) {
+    gateBox = new THREE.Box3().setFromObject(gateNode);
+  } else if (entrance) {
+    // Academy GLB has no named gate: place the portal on the front (+Z) face
+    // so it sits where the bridge meets the building.
+    gateBox = new THREE.Box3(
+      new THREE.Vector3(entrance.x - 1.7, floorY, entrance.z - 0.2),
+      new THREE.Vector3(entrance.x + 1.7, floorY + 3.6, entrance.z + 0.2)
+    );
+  } else {
+    gateBox = new THREE.Box3(
+      new THREE.Vector3(-1.2, floorY, bounds.min.z),
+      new THREE.Vector3(1.2, floorY + 2.4, bounds.min.z + 1)
+    );
+  }
   const gateCenter = gateBox.getCenter(new THREE.Vector3());
   const gateSize = gateBox.getSize(new THREE.Vector3());
 

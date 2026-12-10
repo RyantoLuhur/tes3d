@@ -436,3 +436,95 @@ input[type="range"] {
     transition-duration: 0.01ms !important;
   }
 }
+
+/* ---------------------------------------------------------------------------
+   Fantasy Modal Frame — click the scene to summon the frame
+   --------------------------------------------------------------------------- */
+.modal-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 70;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.modal-overlay.is-visible {
+  visibility: visible;
+  pointer-events: auto;
+}
+
+.modal-backdrop {
+  position: absolute;
+  inset: 0;
+  background:
+    radial-gradient(circle at 50% 46%, rgba(44, 32, 82, 0.52), rgba(10, 7, 24, 0.82) 68%);
+  backdrop-filter: blur(16px) saturate(0.9);
+  -webkit-backdrop-filter: blur(16px) saturate(0.9);
+  opacity: 0;
+  transition: opacity 0.55s var(--ease-out);
+  cursor: zoom-out;
+}
+
+.modal-overlay.is-open .modal-backdrop {
+  opacity: 1;
+}
+
+.modal-stage {
+  position: relative;
+  width: min(96vw, 1800px);
+  height: min(94vh, 1040px);
+  opacity: 0;
+  transform: translateY(34px) scale(0.88);
+  filter: blur(10px);
+  transition:
+    transform 0.95s cubic-bezier(0.16, 1, 0.3, 1),
+    opacity 0.7s ease,
+    filter 0.7s ease;
+  will-change: transform, opacity, filter;
+}
+
+.modal-overlay.is-open .modal-stage {
+  opacity: 1;
+  transform: translateY(0) scale(1);
+  filter: blur(0);
+}
+
+/* Soft lavender ambient bloom living behind the transparent canvas. */
+.modal-stage::before {
+  content: "";
+  position: absolute;
+  inset: -14%;
+  border-radius: 50%;
+  background:
+    radial-gradient(ellipse at 50% 48%, rgba(206, 186, 255, 0.3), rgba(255, 238, 208, 0.1) 40%, rgba(0, 0, 0, 0) 70%);
+  filter: blur(20px);
+  pointer-events: none;
+}
+
+.modal-canvas {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+  filter:
+    drop-shadow(0 0 16px rgba(198, 182, 255, 0.28))
+    drop-shadow(0 0 38px rgba(255, 222, 168, 0.14));
+}
+
+@media (max-width: 720px) {
+  .modal-stage {
+    width: 97vw;
+    height: 78vh;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .modal-stage {
+    transform: none;
+    filter: none;
+  }
+}

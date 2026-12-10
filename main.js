@@ -9,6 +9,7 @@ import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js'
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { createFantasyVFX } from './vfx.js';
+import { createModalFrame } from './modal.js';
 
 // --- DOM Elements ---
 const container = document.getElementById('canvas-container');
@@ -791,11 +792,18 @@ let artifactCubeBaseY = 0;
 const originalMaterials = new Map();
 const pavilionMeshes = [];
 const neonMaterials = [];
+const lampLights = [];
 let isNightMode = false;
 let modelCenter = new THREE.Vector3(0, 2, 0);
 let modelRadius = 10;
 let pavilionFloorY = 0;
+let academyEntrance = new THREE.Vector3(0, 2, 7);
+const plazaBounds = new THREE.Box2(
+  new THREE.Vector2(-8, -8),
+  new THREE.Vector2(8, 8)
+);
 const floatingFragments = [];
+const modalScreens = [];
 
 const dracoLoader = new DRACOLoader();
 dracoLoader.setDecoderPath('https://www.gstatic.com/draco/versioned/decoders/1.5.7/');
@@ -869,20 +877,63 @@ function toToonMaterial(src) {
   if (/Gold_Trim/i.test(mat.name)) {
     mat.emissive.setHex(0xffc35a);
     mat.emissiveIntensity = 0.22;
-  } else if (/Lamp_Glow/i.test(mat.name)) {
+  } else if (/(Lamp|Lantern)_Glow/i.test(mat.name)) {
     mat.emissive.setHex(0xffd27a);
     mat.emissiveIntensity = 1.8;
-  } else if (/Screen_Blue/i.test(mat.name)) {
+  } else if (/(Screen_Blue|Holo_Screen)/i.test(mat.name)) {
     mat.emissive.setHex(0x9be8ff);
     mat.emissiveIntensity = 1.15;
+  } else if (/(Star_Ornament|Celestial_Crystal|Crystal_Core|Blue_Glass)/i.test(mat.name)) {
+    mat.emissive.setHex(0x9be8ff);
+    mat.emissiveIntensity = 0.75;
   } else if (/Marble_Lavender/i.test(mat.name)) {
     mat.color.lerp(new THREE.Color(0xd8ccff), 0.18);
-  } else if (/Royal_Purple/i.test(mat.name)) {
-    mat.color.lerp(new THREE.Color(0x6d5bd0), 0.22);
+  } else if (/(Royal_Purple|Purple_Banner|Bench_Purple|Lavender_Trim)/i.test(mat.name)) {
+    mat.color.lerp(new THREE.Color(0x6d5bd0), 0.18);
   }
   mat.needsUpdate = true;
   toonMaterialCache.set(src.uuid, mat);
   return mat;
+}
+
+// Convert a loaded building subtree to our pastel-toon material language,
+// enable the right shadows and register it for collision/raycasting. Used for
+// the academy, its bridge and the spawn plaza so the whole merged world shares
+// the same textures/palette as our pavilion instead of an imported PBR look.
+function prepareBuilding(root, { passThrough = /cloud/i } = {}) {
+  root.updateMatrixWorld(true);
+  root.traverse((child) => {
+    if (!child.isMesh) return;
+    const name = child.name || '';
+    const matName = child.material?.name || '';
+    const isPass = passThrough.test(name) || passThrough.test(matName);
+    const isFlat = /floor|dais|deck|platform|paving|pattern|ground/i.test(name);
+
+    child.castShadow = !isFlat && !isPass;
+    child.receiveShadow = true;
+
+    const srcMats = Array.isArray(child.material) ? child.material : [child.material];
+    const toonMats = srcMats.map((m) => toToonMaterial(m));
+    child.material = Array.isArray(child.material) ? toonMats : toonMats[0];
+
+    originalMaterials.set(child.uuid, child.material);
+    if (!isPass) pavilionMeshes.push(child);
+
+    toonMats.forEach((mat) => {
+      if (!mat) return;
+      if (/(Gold_Trim|Lamp_Glow|Lantern_Glow|Screen_Blue|Holo_Screen|Star_Ornament|Celestial_Crystal|Crystal_Core|Blue_Glass)/.test(mat.name)) {
+        neonMaterials.push({
+          mat,
+          baseEmissive: mat.emissive.clone(),
+          baseIntensity: mat.emissiveIntensity || 0,
+          neonColor: mat.emissive.clone(),
+          isGold: /Gold_Trim/i.test(mat.name),
+        });
+      }
+    });
+  });
+  smoothLoadedTextures(root);
+  return root;
 }
 
 
@@ -890,126 +941,461 @@ function toToonMaterial(src) {
 const gltfLoader = new GLTFLoader();
 gltfLoader.setDRACOLoader(dracoLoader);
 
-gltfLoader.load(
-  './explore.glb',
-  (gltf) => {
-    pavilionRoot = gltf.scene;
-
-    // Compute bounding box & normalize scale/position on the plaza
-    const box = new THREE.Box3().setFromObject(pavilionRoot);
-    const size = box.getSize(new THREE.Vector3());
-    const maxDim = Math.max(size.x, size.y, size.z) || 1;
-    const targetSize = 14;
-    const scale = targetSize / maxDim;
-    pavilionRoot.scale.setScalar(scale);
-
-    // Recompute box after scaling
-    const scaledBox = new THREE.Box3().setFromObject(pavilionRoot);
-    const center = scaledBox.getCenter(new THREE.Vector3());
-    pavilionRoot.position.x -= center.x;
-    pavilionRoot.position.z -= center.z;
-    pavilionRoot.position.y -= scaledBox.min.y; // Sit flush on y = 0
-
-    // Store original materials, enable shadows, & collect meshes for raycast collision
-    pavilionRoot.updateMatrixWorld(true);
-    pavilionRoot.traverse((child) => {
-      if (child.name && child.name.includes('FloatingFragment')) {
-        floatingFragments.push({
-          obj: child,
-          baseY: child.position.y,
-          phase: floatingFragments.length * 1.7,
-        });
+function loadGLBAsync(url) {
+  return new Promise((resolve) => {
+    gltfLoader.load(
+      url,
+      (gltf) => resolve(gltf),
+      undefined,
+      (err) => {
+        console.warn(`${url} failed to load:`, err);
+        resolve(null);
       }
-      if (child.isMesh) {
-        const isFlatSurface = /floor|dais|deck|platform|paving|pattern|base|ground/i.test(child.name || '');
-        // Flat coplanar slabs only receive shadows; casting from them is what
-        // produces the sparkly self-shadow acne on the dais at night.
-        child.castShadow = !isFlatSurface;
-        child.receiveShadow = true;
+    );
+  });
+}
 
-        // Replace the PBR materials with pastel toon materials, reusing one
-        // toon instance per source material (keeps draw calls/materials low).
-        const srcMats = Array.isArray(child.material) ? child.material : [child.material];
-        const toonMats = srcMats.map((m) => toToonMaterial(m));
-        child.material = Array.isArray(child.material) ? toonMats : toonMats[0];
-        originalMaterials.set(child.uuid, child.material);
-        pavilionMeshes.push(child);
+let fountainWaterMat = null;
+let fountainDropsMat = null;
 
-        // Only true magical trims self-illuminate at night.
-        toonMats.forEach((mat) => {
-          if (!mat) return;
-          if (/Gold_Trim|Lamp_Glow|Screen_Blue/.test(mat.name)) {
-            neonMaterials.push({
-              mat,
-              baseEmissive: mat.emissive.clone(),
-              baseIntensity: mat.emissiveIntensity || 0,
-              neonColor: mat.emissive.clone(),
-              isGold: /Gold_Trim/i.test(mat.name),
-            });
+function addSpawnFountain(spawnRoot) {
+  // Animated cascading water on the spawn plaza fountain.
+  fountainWaterMat = new THREE.ShaderMaterial({
+    transparent: true,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    uniforms: {
+      uTime: { value: 0 },
+      uColorTop: { value: new THREE.Color(0xe0f2fe) },
+      uColorBot: { value: new THREE.Color(0x38bdf8) },
+    },
+    vertexShader: /* glsl */ `
+      varying vec2 vUv;
+      void main() {
+        vUv = uv;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      varying vec2 vUv;
+      uniform float uTime;
+      uniform vec3 uColorTop;
+      uniform vec3 uColorBot;
+      void main() {
+        float flow = vUv.y + uTime * 2.4;
+        float streaks = 0.55 + 0.45 * sin(vUv.x * 36.0) * sin(flow * 14.0);
+        float foam = smoothstep(0.18, 0.0, vUv.y) * 0.75 + smoothstep(0.85, 1.0, vUv.y) * 0.5;
+        vec3 col = mix(uColorBot, uColorTop, clamp(streaks * 0.65 + foam, 0.0, 1.0));
+        float alpha = clamp(0.45 + streaks * 0.35 + foam * 0.3, 0.25, 0.92);
+        gl_FragColor = vec4(col, alpha);
+      }
+    `,
+  });
+
+  const upperCascade = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.56, 0.82, 0.56, 24, 1, true),
+    fountainWaterMat
+  );
+  upperCascade.position.y = 1.59;
+  spawnRoot.add(upperCascade);
+
+  const lowerCascade = new THREE.Mesh(
+    new THREE.CylinderGeometry(1.02, 1.45, 0.72, 28, 1, true),
+    fountainWaterMat
+  );
+  lowerCascade.position.y = 0.87;
+  spawnRoot.add(lowerCascade);
+
+  const DROP_COUNT = 120;
+  const dropPos = new Float32Array(DROP_COUNT * 3);
+  const dropSeed = new Float32Array(DROP_COUNT);
+  for (let i = 0; i < DROP_COUNT; i++) {
+    const ang = (i / DROP_COUNT) * Math.PI * 2 + (i % 7) * 0.15;
+    dropPos[i * 3] = Math.cos(ang);
+    dropPos[i * 3 + 1] = i % 2 === 0 ? 1.0 : 0.0;
+    dropPos[i * 3 + 2] = Math.sin(ang);
+    dropSeed[i] = Math.random();
+  }
+  const dropGeo = new THREE.BufferGeometry();
+  dropGeo.setAttribute('position', new THREE.BufferAttribute(dropPos, 3));
+  dropGeo.setAttribute('aSeed', new THREE.BufferAttribute(dropSeed, 1));
+
+  fountainDropsMat = new THREE.ShaderMaterial({
+    transparent: true,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+    uniforms: { uTime: { value: 0 } },
+    vertexShader: /* glsl */ `
+      attribute float aSeed;
+      uniform float uTime;
+      varying float vAlpha;
+      void main() {
+        float t = fract(uTime * 1.15 + aSeed);
+        float isUpper = position.y;
+        float rStart = mix(1.00, 0.56, isUpper);
+        float rEnd = mix(1.65, 0.92, isUpper);
+        float yStart = mix(1.22, 1.88, isUpper);
+        float yEnd = mix(0.50, 1.32, isUpper);
+        float r = mix(rStart, rEnd, t);
+        float y = mix(yStart, yEnd, t * t);
+        vec3 pos = vec3(position.x * r, y, position.z * r);
+        vec4 mvPos = modelViewMatrix * vec4(pos, 1.0);
+        gl_PointSize = 28.0 / -mvPos.z;
+        vAlpha = sin(t * 3.14159) * 0.9;
+        gl_Position = projectionMatrix * mvPos;
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      varying float vAlpha;
+      void main() {
+        float d = length(gl_PointCoord - vec2(0.5));
+        if (d > 0.5) discard;
+        float glow = smoothstep(0.5, 0.05, d);
+        gl_FragColor = vec4(0.75, 0.94, 1.0, glow * vAlpha);
+      }
+    `,
+  });
+
+  const fountainDrops = new THREE.Points(dropGeo, fountainDropsMat);
+  spawnRoot.add(fountainDrops);
+}
+
+// =====================================================================
+//   MERGED WORLD · 3 islands on one level
+//   explore pavilion (ours)  ·  Raoul's career academy  ·  spawn plaza
+//   Every island is scaled to the same visible footprint as the explore
+//   pavilion, and all decks line up so the bridges connect cleanly.
+// =====================================================================
+const WORLD_TARGET_SIZE = 14;   // visible footprint (same as explore pavilion)
+const DECK_Y = 2.35;            // shared walkable floor height
+// The spawn plaza is the hub: it has 4 bridge-ready gates (+Z, -Z, +X, -X).
+// Scatter the buildings around those gates, each linked by a cloud bridge.
+const SPAWN_CENTER_X = 0;
+const SPAWN_CENTER_Z = 0;
+const ACADEMY_CENTER_Z = -26;   // north gate (-Z)
+const EXPLORE_CENTER_X = 26;    // east gate (+X)
+
+// The spawn plaza GLB baked its entrance staircase into the plaza meshes.
+// Strip every triangle beyond z = 9.2 (the plaza rim) so only the round
+// plaza remains — no stairs hanging into the void.
+function removeSpawnStairs(root, zCut = 9.2) {
+  root.updateMatrixWorld(true);
+  root.traverse((child) => {
+    if (!child.isMesh || !child.geometry) return;
+    const geo = child.geometry;
+    const pos = geo.getAttribute('position');
+    if (!pos) return;
+    const index = geo.getIndex();
+
+    if (index) {
+      const src = index.array;
+      const keep = [];
+      for (let i = 0; i < src.length; i += 3) {
+        const a = src[i], b = src[i + 1], c = src[i + 2];
+        const zAvg = (pos.getZ(a) + pos.getZ(b) + pos.getZ(c)) / 3;
+        if (zAvg < zCut) keep.push(a, b, c);
+      }
+      if (keep.length === src.length) return;
+      const Type = pos.count > 65535 ? Uint32Array : Uint16Array;
+      geo.setIndex(new THREE.BufferAttribute(new Type(keep), 1));
+    } else {
+      // Non-indexed primitives: drop whole triangles from every attribute.
+      const triCount = pos.count / 3;
+      const keep = [];
+      for (let t = 0; t < triCount; t++) {
+        const a = t * 3, b = a + 1, c = a + 2;
+        const zAvg = (pos.getZ(a) + pos.getZ(b) + pos.getZ(c)) / 3;
+        if (zAvg < zCut) keep.push(a, b, c);
+      }
+      if (keep.length === pos.count) return;
+      for (const key of Object.keys(geo.attributes)) {
+        const attr = geo.attributes[key];
+        const itemSize = attr.itemSize;
+        const old = attr.array;
+        const arr = new old.constructor(keep.length * itemSize);
+        for (let i = 0; i < keep.length; i++) {
+          const src = keep[i];
+          for (let k = 0; k < itemSize; k++) {
+            arr[i * itemSize + k] = old[src * itemSize + k];
           }
-        });
+        }
+        geo.setAttribute(key, new THREE.BufferAttribute(arr, itemSize, attr.normalized));
       }
+    }
+    geo.computeBoundingBox();
+    geo.computeBoundingSphere();
+  });
+}
+
+// The academy generator places a column dead-centre in the +Z entrance
+// (local x = 0, z = 6). It blocks the doorway and the character snags on its
+// plinth, so drop just those triangles — the steps and the roof ring stay.
+function removeAcademyEntranceColumn(root) {
+  const names = new Set(['Cream_Stone', 'Gold_Trim']);
+  root.updateMatrixWorld(true);
+  root.traverse((child) => {
+    if (!child.isMesh || !child.geometry || !names.has(child.name)) return;
+    const geo = child.geometry;
+    const pos = geo.getAttribute('position');
+    const index = geo.getIndex();
+    if (!pos || !index) return;
+    const src = index.array;
+    const keep = [];
+    for (let i = 0; i < src.length; i += 3) {
+      const a = src[i], b = src[i + 1], c = src[i + 2];
+      const x = (pos.getX(a) + pos.getX(b) + pos.getX(c)) / 3;
+      const y = (pos.getY(a) + pos.getY(b) + pos.getY(c)) / 3;
+      const z = (pos.getZ(a) + pos.getZ(b) + pos.getZ(c)) / 3;
+      const inColumn = y > 1.0 && y < 4.27 && Math.hypot(x, z - 6.0) < 0.5;
+      if (!inColumn) keep.push(a, b, c);
+    }
+    if (keep.length === src.length) return;
+    const Type = pos.count > 65535 ? Uint32Array : Uint16Array;
+    geo.setIndex(new THREE.BufferAttribute(new Type(keep), 1));
+    geo.computeBoundingBox();
+    geo.computeBoundingSphere();
+  });
+}
+
+// Scale a building so its main stone footprint is WORLD_TARGET_SIZE wide,
+// centre it on x/z, and lift it so its named deck sits exactly on DECK_Y.
+function normalizeBuilding(root, footprintDim, deckLocalAtScale) {
+  const s = WORLD_TARGET_SIZE / footprintDim;
+  root.scale.setScalar(s);
+  root.updateMatrixWorld(true);
+
+  const box = new THREE.Box3().setFromObject(root);
+  const center = box.getCenter(new THREE.Vector3());
+  root.position.x -= center.x;
+  root.position.z -= center.z;
+  root.position.y += DECK_Y - deckLocalAtScale(s);
+  root.updateMatrixWorld(true);
+  return s;
+}
+
+function stoneBox(root, nodeNames) {
+  const out = new THREE.Box3();
+  let found = false;
+  for (const n of nodeNames) {
+    const node = root.getObjectByName(n);
+    if (!node) continue;
+    out.union(new THREE.Box3().setFromObject(node));
+    found = true;
+  }
+  return found ? out : new THREE.Box3().setFromObject(root);
+}
+
+function addBridgeLamps(bridgeRoot, sB) {
+  for (const pz of [-6.8, -2.3, 2.3, 6.8]) {
+    const lLight = new THREE.PointLight(0xfde047, 0, 7, 1.6);
+    lLight.position.set(0, 2.0, pz);
+    bridgeRoot.add(lLight);
+    lampLights.push(lLight);
+  }
+  return sB;
+}
+
+// Register an existing GLB screen (e.g. the explore pavilion's front display)
+// as a modal trigger so clicking it opens the modal too.
+function collectScreenMeshes(root, names) {
+  for (const name of names) {
+    const node = root.getObjectByName(name);
+    if (!node) continue;
+    node.traverse((c) => {
+      if (c.isMesh) modalScreens.push(c);
     });
+  }
+}
 
-    scene.add(pavilionRoot);
-
-    // Filter all pavilion textures smoothly (mipmaps + full anisotropy).
-    smoothLoadedTextures(pavilionRoot);
-
-    artifactCube = gltf.scene.getObjectByName('Artifact_Cube');
-    if (artifactCube) {
-      artifactCubeBaseY = artifactCube.position.y;
-    }
-
-    // Put the avatar on the pavilion's raised dais floor (not on the island base).
-    const floorNode =
-      pavilionRoot.getObjectByName('Floor_CircularPattern') ||
-      pavilionRoot.getObjectByName('PavilionDais') ||
-      pavilionRoot;
-    pavilionFloorY = new THREE.Box3().setFromObject(floorNode).max.y + 0.01;
-    characterGroup.position.set(0, pavilionFloorY, -1.8);
-    plazaGlowA.position.set(-3.2, pavilionFloorY + 2.4, 2.6);
-    plazaGlowB.position.set(3.2, pavilionFloorY + 2.0, -2.6);
-
-    // Update camera target
-    const finalBox = new THREE.Box3().setFromObject(pavilionRoot);
-    modelCenter = finalBox.getCenter(new THREE.Vector3());
-    modelRadius = finalBox.getSize(new THREE.Vector3()).length() * 0.5;
-    setCameraPreset('iso');
-    // Re-apply the current lighting now that the pavilion's materials exist.
-    setTimeOfDay(parseFloat(timeSlider.value));
-
-    // Build the magical VFX layer anchored to the real GLB nodes.
-    fantasyVFX = createFantasyVFX({
-      scene,
-      camera,
-      renderer,
-      pavilion: pavilionRoot,
-      floorY: pavilionFloorY,
-      getNight: () => currentNightFactor,
-    });
-    if (new URLSearchParams(window.location.search).has('debug')) {
-      window.__TES3D_VFX__ = fantasyVFX;
-    }
-
-    // Update UI
-    loadingOverlay.classList.add('hidden');
-    statusPill.classList.remove('badge-neutral');
-    statusPill.classList.add('badge-positive');
-    statusText.textContent = 'Dream VFX Ready';
-  },
-  (xhr) => {
-    if (xhr.total > 0) {
-      const pct = Math.round((xhr.loaded / xhr.total) * 100);
-      loadingProgress.textContent = `${pct}%`;
-    }
-  },
-  (err) => {
-    console.error('Failed to load GLB:', err);
+Promise.all([
+  loadGLBAsync('./explore.glb'),
+  loadGLBAsync('./futuristic_career_academy.glb'),
+  loadGLBAsync('./spawn_plaza.glb'),
+  loadGLBAsync('./pastel_cloud_bridge.glb'),
+]).then(([exploreGltf, academyGltf, spawnGltf, bridgeGltf]) => {
+  const missing = [];
+  if (!exploreGltf?.scene) missing.push('explore.glb');
+  if (!academyGltf?.scene) missing.push('futuristic_career_academy.glb');
+  if (!spawnGltf?.scene) missing.push('spawn_plaza.glb');
+  if (!bridgeGltf?.scene) missing.push('pastel_cloud_bridge.glb');
+  if (missing.length) {
+    console.error('Failed to load:', missing.join(', '));
     loadingProgress.textContent = 'Failed to load GLB. Serve via HTTP server.';
     statusText.textContent = 'Load Error';
+    return;
   }
-);
+
+  pavilionRoot = new THREE.Group();
+  pavilionRoot.name = 'MergedWorld';
+  scene.add(pavilionRoot);
+
+  // --- 1 · Explore pavilion (our original building) -------------------
+  // Rotated +90° so its entrance/stair side faces the hub (-X) while its
+  // front screens face outward (+X), towards the default camera.
+  const exploreRoot = exploreGltf.scene;
+  exploreRoot.name = 'ExplorePavilion';
+  exploreRoot.rotation.y = Math.PI / 2;
+  normalizeBuilding(exploreRoot, 28, (s) => 11.6 * s);
+  exploreRoot.position.x = EXPLORE_CENTER_X;
+  exploreRoot.position.z = 0;
+
+  // --- 2 · Raoul's career academy ------------------------------------
+  // North of the hub, entrance (+Z) facing the spawn plaza.
+  const academyRoot = academyGltf.scene;
+  academyRoot.name = 'CareerAcademy';
+  removeAcademyEntranceColumn(academyRoot);
+  normalizeBuilding(academyRoot, 22.54, (s) => 1.02 * s);
+  academyRoot.position.x = 0;
+  academyRoot.position.z = ACADEMY_CENTER_Z;
+
+  // --- 3 · Spawn plaza hub (stairs stripped) --------------------------
+  const spawnRoot = spawnGltf.scene;
+  spawnRoot.name = 'SpawnPlaza';
+  removeSpawnStairs(spawnRoot);
+  normalizeBuilding(spawnRoot, 18.29, (s) => 0.142 * s);
+  spawnRoot.position.x = SPAWN_CENTER_X;
+  spawnRoot.position.z = SPAWN_CENTER_Z;
+
+  pavilionRoot.add(exploreRoot, academyRoot, spawnRoot);
+
+  // Our toon/material + texture pipeline across all three islands. None of
+  // Raoul's raw PBR look survives; clouds/water/crystals are visual-only.
+  prepareBuilding(exploreRoot);
+  prepareBuilding(academyRoot, { passThrough: /cloud/i });
+  prepareBuilding(
+    spawnRoot,
+    { passThrough: /cloud|water|star_ornament|celestial_crystal|crystal_core/i }
+  );
+
+  addSpawnFountain(spawnRoot);
+
+  // Animate the explore pavilion's floating rock fragments.
+  pavilionRoot.traverse((child) => {
+    if (child.name && child.name.includes('FloatingFragment')) {
+      floatingFragments.push({
+        obj: child,
+        baseY: child.position.y,
+        phase: floatingFragments.length * 1.7,
+      });
+    }
+  });
+
+  pavilionRoot.updateMatrixWorld(true);
+
+  // --- Bridges across the spawn plaza's cardinal gates -----------------
+  // The plaza has bridge-ready openings at ±Z and ±X. Put the academy on
+  // the -Z gate and the explore pavilion on the +X gate, both joined by a
+  // cloud bridge so the hub reads as one scattered archipelago.
+  const spawnStone = stoneBox(spawnRoot, ['Spawn_Cream_Stone']);
+  const academyStone = stoneBox(academyRoot, ['Cream_Stone']);
+  const exploreStone = stoneBox(exploreRoot, ['IslandSlab_Rim']);
+
+  function addBridge({ near, far, axis }) {
+    const bridge = bridgeGltf.scene.clone(true);
+    const overlap = 1.1;
+    const span = Math.abs(far - near) + overlap * 2;
+    const sB = span / 17.5;
+    bridge.scale.setScalar(sB);
+    if (axis === 'x') {
+      bridge.rotation.y = Math.PI / 2;
+      bridge.position.set((near + far) / 2, DECK_Y, SPAWN_CENTER_Z);
+    } else {
+      bridge.position.set(SPAWN_CENTER_X, DECK_Y, (near + far) / 2);
+    }
+    prepareBuilding(bridge, { passThrough: /cloud/i });
+    pavilionRoot.add(bridge);
+    addBridgeLamps(bridge, sB);
+  }
+
+  // Plaza -> academy (-Z gate).
+  addBridge({ near: spawnStone.min.z, far: academyStone.max.z, axis: 'z' });
+  // Plaza -> explore pavilion (+X gate).
+  addBridge({ near: spawnStone.max.x, far: exploreStone.min.x, axis: 'x' });
+
+  // Warm lamps around the spawn plaza rim (world-space so sizing is stable).
+  for (let i = 0; i < 8; i++) {
+    const a = (i / 8) * Math.PI * 2;
+    const pLight = new THREE.PointLight(0xfde047, 0, 8, 1.6);
+    pLight.position.set(
+      SPAWN_CENTER_X + Math.cos(a) * 5.6,
+      DECK_Y + 1.4,
+      SPAWN_CENTER_Z + Math.sin(a) * 5.6
+    );
+    pavilionRoot.add(pLight);
+    lampLights.push(pLight);
+  }
+
+  // --- Hologram screens: the only click targets that open the modal -----
+  // Explore pavilion: reuse its built-in front display.
+  collectScreenMeshes(exploreRoot, ['Screens', 'FrontScreen_Wall', 'FrontScreen_Panels_Blue']);
+
+  // Academy: its built-in holographic briefcase screen is the natural click
+  // target, so the modal matches the screen the visitor actually sees.
+  collectScreenMeshes(academyRoot, ['Holo_Screen']);
+
+  pavilionRoot.updateMatrixWorld(true);
+
+  // --- Finalize: floor, bounds, spawn, VFX, camera, UI ----------------
+  pavilionFloorY = DECK_Y;
+
+  const academyFace = new THREE.Box3().setFromObject(academyRoot);
+  academyEntrance.set(
+    academyFace.getCenter(new THREE.Vector3()).x,
+    DECK_Y + 1.0,
+    academyFace.max.z + 0.35
+  );
+
+  const finalBox = new THREE.Box3().setFromObject(pavilionRoot);
+  const finalSize = finalBox.getSize(new THREE.Vector3());
+  modelCenter = finalBox.getCenter(new THREE.Vector3());
+  modelRadius = finalSize.length() * 0.5;
+  plazaBounds
+    .setFromCenterAndSize(
+      new THREE.Vector2(modelCenter.x, modelCenter.z),
+      new THREE.Vector2(finalSize.x, finalSize.z)
+    )
+    .expandByScalar(0.6);
+
+  plazaGlowA.position.set(SPAWN_CENTER_X - 4.0, pavilionFloorY + 2.4, SPAWN_CENTER_Z + 4.0);
+  plazaGlowB.position.set(SPAWN_CENTER_X + 4.0, pavilionFloorY + 2.0, SPAWN_CENTER_Z - 3.0);
+
+  // Spawn the avatar on the spawn plaza, standing on its real surface.
+  const spawnWorld = new THREE.Vector3(SPAWN_CENTER_X, DECK_Y + 0.6, SPAWN_CENTER_Z + 4.2);
+  let groundY = spawnWorld.y;
+  downRayOrigin.set(spawnWorld.x, spawnWorld.y + 4.0, spawnWorld.z);
+  raycaster.far = 14;
+  raycaster.set(downRayOrigin, downDir);
+  const groundHits = raycaster.intersectObjects(pavilionMeshes, false);
+  if (groundHits.length > 0) groundY = groundHits[0].point.y;
+  characterGroup.position.set(spawnWorld.x, groundY + 0.01, spawnWorld.z);
+
+  setCameraPreset('iso');
+  setTimeOfDay(parseFloat(timeSlider.value));
+
+  // Our particle/VFX themes (gold · white · cyan · lavender) over the whole
+  // merged chain, with the portal aligned to the academy entrance (+Z).
+  if (fantasyVFX) {
+    fantasyVFX.dispose();
+    fantasyVFX = null;
+  }
+  fantasyVFX = createFantasyVFX({
+    scene,
+    camera,
+    renderer,
+    pavilion: pavilionRoot,
+    floorY: pavilionFloorY,
+    entrance: academyEntrance,
+    getNight: () => currentNightFactor,
+  });
+  if (new URLSearchParams(window.location.search).has('debug')) {
+    window.__TES3D_VFX__ = fantasyVFX;
+  }
+
+  loadingOverlay.classList.add('hidden');
+  statusPill.classList.remove('badge-neutral');
+  statusPill.classList.add('badge-positive');
+  statusText.textContent = 'Dream VFX Ready';
+});
 
 // --- Load Character GLB (celestial_girl_rigged_nostaff.glb) & Animations ---
 gltfLoader.load(
@@ -1227,6 +1613,11 @@ function setTimeOfDay(hour) {
     mat.emissiveIntensity = isGold ? 0.16 + nightFactor * 0.42 : 0.55 + nightFactor * 0.95;
   });
 
+  // Warm lamps along the bridge / academy / spawn plaza.
+  lampLights.forEach((light) => {
+    light.intensity = nightFactor * 2.4;
+  });
+
   // Sync the retired plaza shader colours (kept for consistency/cleanup).
   groundMat.uniforms.uBgColor.value.lerpColors(
     new THREE.Color(0xf1f5f9),
@@ -1333,13 +1724,13 @@ function setCameraPreset(preset) {
   controls.target.copy(modelCenter);
 
   if (preset === 'iso') {
-    camera.position.set(modelCenter.x + r * 1.15, modelCenter.y + r * 0.75, modelCenter.z - r * 1.25);
+    camera.position.set(modelCenter.x + r * 1.15, modelCenter.y + r * 0.8, modelCenter.z + r * 1.35);
   } else if (preset === 'front') {
-    camera.position.set(modelCenter.x, modelCenter.y + r * 0.35, modelCenter.z - r * 1.6);
+    camera.position.set(modelCenter.x, modelCenter.y + r * 0.35, modelCenter.z + r * 1.7);
   } else if (preset === 'top') {
     camera.position.set(modelCenter.x, modelCenter.y + r * 1.9, modelCenter.z + 0.01);
   } else if (preset === 'detail') {
-    camera.position.set(modelCenter.x + r * 0.55, modelCenter.y + r * 0.25, modelCenter.z + r * 0.65);
+    camera.position.set(modelCenter.x + r * 0.55, modelCenter.y + r * 0.25, modelCenter.z + r * 0.85);
   }
   controls.update();
 }
@@ -1374,30 +1765,36 @@ const rightVec = new THREE.Vector3();
 const raycaster = new THREE.Raycaster();
 const rayOrigin = new THREE.Vector3();
 const rayDir = new THREE.Vector3();
-const COLLISION_DIST = 0.25;
-const PLAZA_LIMIT = 6.4;
+const plazaPoint = new THREE.Vector2();
+const COLLISION_DIST = 0.28;
+// Highest ledge/step the character can smoothly climb onto. Keep this small
+// (a single stair tread) so the character cannot scale walls/planters.
+const STEP_UP = 0.5;
+
+function rayHitsBuilding(originX, originY, originZ, dx, dz) {
+  rayDir.set(dx, 0, dz).normalize();
+  raycaster.far = COLLISION_DIST;
+  rayOrigin.set(originX, originY, originZ);
+  raycaster.set(rayOrigin, rayDir);
+  return raycaster.intersectObjects(pavilionMeshes, false).length > 0;
+}
 
 function collidesWithBuilding(x, z, dx, dz) {
-  if (Math.abs(x) > PLAZA_LIMIT || Math.abs(z) > PLAZA_LIMIT) {
+  plazaPoint.set(x, z);
+  if (!plazaBounds.containsPoint(plazaPoint)) {
     return true;
   }
   if (pavilionMeshes.length === 0) return false;
 
-  rayDir.set(dx, 0, dz).normalize();
-  raycaster.far = COLLISION_DIST;
-
-  // Check at waist height and chest height relative to character's current Y (so jumping clears low obstacles)
   const baseY = characterGroup.position.y;
-  const heights = [baseY + 0.25, baseY + 0.48];
-  for (let h = 0; h < heights.length; h++) {
-    rayOrigin.set(x - dx, heights[h], z - dz);
-    raycaster.set(rayOrigin, rayDir);
-    const hits = raycaster.intersectObjects(pavilionMeshes, false);
-    if (hits.length > 0 && hits[0].distance < COLLISION_DIST) {
-      return true;
-    }
+  // Probe near the character's shins. If nothing is there, the way is clear.
+  if (!rayHitsBuilding(x - dx, baseY + 0.35, z - dz, dx, dz)) {
+    return false;
   }
-  return false;
+  // Something is in the way. Probe again above the tallest climbable step:
+  // a low stair riser/curb ends below this line (so we can step over it),
+  // while a real wall still blocks it.
+  return rayHitsBuilding(x - dx, baseY + STEP_UP + 0.15, z - dz, dx, dz);
 }
 
 function moveWithCollision(dx, dz) {
@@ -1423,8 +1820,10 @@ const downDir = new THREE.Vector3(0, -1, 0);
 
 function getGroundHeight(x, z, currentY) {
   if (pavilionMeshes.length === 0) return 0;
-  downRayOrigin.set(x, currentY + 0.6, z);
-  raycaster.far = 5.0;
+  // Start just above the tallest step we can climb so a raised stair tread is
+  // found from above, while tall walls (whose top is well above this) are not.
+  downRayOrigin.set(x, currentY + STEP_UP + 0.05, z);
+  raycaster.far = 3.0;
   raycaster.set(downRayOrigin, downDir);
   const hits = raycaster.intersectObjects(pavilionMeshes, false);
   if (hits.length > 0) {
@@ -1540,8 +1939,44 @@ if (new URLSearchParams(window.location.search).has('debug')) {
     get exploreMode() { return exploreMode; },
     get charModel() { return charModel; },
     get motion() { return getCharacterMotion(); },
+    get pavilionRoot() { return pavilionRoot; },
+    get pavilionMeshes() { return pavilionMeshes; },
+    get modelCenter() { return modelCenter; },
+    get modelRadius() { return modelRadius; },
+    get plazaBounds() { return plazaBounds; },
+    get academyEntrance() { return academyEntrance; },
+    get lampLights() { return lampLights; },
+    get modalScreens() { return modalScreens; },
   };
 }
+
+const modalPickRay = new THREE.Raycaster();
+const modalPickNdc = new THREE.Vector2();
+
+function pickModalScreen(e) {
+  if (!modalScreens.length) return false;
+  const rect = renderer.domElement.getBoundingClientRect();
+  modalPickNdc.set(
+    ((e.clientX - rect.left) / rect.width) * 2 - 1,
+    -((e.clientY - rect.top) / rect.height) * 2 + 1
+  );
+  modalPickRay.setFromCamera(modalPickNdc, camera);
+  return modalPickRay.intersectObjects(modalScreens, false).length > 0;
+}
+
+// Cursor affordance: the pointer turns into a hand over any holo screen.
+renderer.domElement.addEventListener('pointermove', (e) => {
+  if (exploreMode === 'fps') return;
+  renderer.domElement.style.cursor = pickModalScreen(e) ? 'pointer' : '';
+});
+
+const modalFrame = createModalFrame({
+  trigger: renderer.domElement,
+  // In first-person the click is reserved for pointer-lock; elsewhere only an
+  // in-world hologram screen opens the fantasy modal frame.
+  canOpen: () => exploreMode !== 'fps',
+  isScreenHit: pickModalScreen,
+});
 
 function animate() {
   if (!renderLoopActive) return;
@@ -1553,6 +1988,9 @@ function animate() {
   blueprintMaterial.uniforms.uTime.value = elapsed;
   skyMaterial.uniforms.uTime.value = elapsed;
   particleMat.uniforms.uTime.value = elapsed;
+
+  if (fountainWaterMat) fountainWaterMat.uniforms.uTime.value = elapsed;
+  if (fountainDropsMat) fountainDropsMat.uniforms.uTime.value = elapsed;
 
   const baseGlow = isNightMode ? 2.8 : 1.0;
   centerGlowLight.intensity = baseGlow + Math.sin(elapsed * 2.0) * 0.55;
@@ -1592,6 +2030,7 @@ animate();
 // Prevents GPU memory leaks when the viewer is torn down / navigated away.
 window.addEventListener('pagehide', () => {
   renderLoopActive = false;
+  modalFrame.dispose();
   if (fantasyVFX) {
     fantasyVFX.dispose();
     fantasyVFX = null;
