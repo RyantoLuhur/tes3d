@@ -10,6 +10,7 @@ import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { createFantasyVFX } from './vfx.js';
 import { createSpaVFX } from './spa-vfx.js';
+import { createOctopusNPC } from './octopus-npc.js';
 import { createModalFrame } from './modal.js';
 
 // --- DOM Elements ---
@@ -858,6 +859,7 @@ const toonGradientMap = (() => {
 const toonMaterialCache = new Map();
 let fantasyVFX = null;
 let spaVFX = null;
+let octopusNPC = null;
 let currentNightFactor = 0;
 
 function toToonMaterial(src) {
@@ -1447,9 +1449,23 @@ Promise.all([
     getNight: () => currentNightFactor,
   });
 
+  // Cute floating octopus companion beside the spawn plaza. It hovers,
+  // wobbles its tentacles and gently follows the avatar around its home leash.
+  if (octopusNPC) {
+    octopusNPC.dispose();
+    octopusNPC = null;
+  }
+  octopusNPC = createOctopusNPC({
+    scene,
+    anchor: new THREE.Vector3(SPAWN_CENTER_X + 1.7, 0, SPAWN_CENTER_Z + 2.6),
+    groundY: DECK_Y,
+    getPlayer: () => characterGroup.position,
+  });
+
   if (new URLSearchParams(window.location.search).has('debug')) {
     window.__TES3D_VFX__ = fantasyVFX;
     window.__TES3D_SPA_VFX__ = spaVFX;
+    window.__TES3D_OCTO__ = octopusNPC;
   }
 
   loadingOverlay.classList.add('hidden');
@@ -2154,6 +2170,7 @@ if (new URLSearchParams(window.location.search).has('debug')) {
     get academyEntrance() { return academyEntrance; },
     get lampLights() { return lampLights; },
     get modalScreens() { return modalScreens; },
+    get octopusNPC() { return octopusNPC; },
   };
 }
 
@@ -2354,6 +2371,8 @@ function animate() {
   if (fantasyVFX) fantasyVFX.update(elapsed, dt);
   // Sky spa layer (water, waterfall splash, steam, motes, swaying plants).
   if (spaVFX) spaVFX.update(elapsed, dt);
+  // Floating octopus companion (hover, tentacles, blink, personality).
+  if (octopusNPC) octopusNPC.update(elapsed, dt);
 
   composer.render();
 }
@@ -2371,6 +2390,10 @@ window.addEventListener('pagehide', () => {
   if (spaVFX) {
     spaVFX.dispose();
     spaVFX = null;
+  }
+  if (octopusNPC) {
+    octopusNPC.dispose();
+    octopusNPC = null;
   }
   scene.traverse((obj) => {
     if (obj.geometry) obj.geometry.dispose();
