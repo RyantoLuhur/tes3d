@@ -1459,7 +1459,6 @@ Promise.all([
     scene,
     anchor: new THREE.Vector3(SPAWN_CENTER_X + 1.7, 0, SPAWN_CENTER_Z + 2.6),
     groundY: DECK_Y,
-    getPlayer: () => characterGroup.position,
   });
 
   if (new URLSearchParams(window.location.search).has('debug')) {

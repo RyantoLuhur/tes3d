@@ -9,16 +9,14 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
      · sine-wave hover + squash/stretch + gentle tilt
      · vertex-shader tentacle sway (independent phase per tentacle, derived
        from each vertex's radial angle so it never looks synchronised)
-     · tentacles trail behind the body and react to vertical motion
+     · tentacles sway in place with independent phases
      · random curiosity turns, excited bounces and slow little spins
-     · soft follow around the player, clamped to a leash near spawn
+   It stays anchored at its spawn spot — it only hovers, it never walks.
    The texture/material/UVs are untouched, so the original toy look survives.
    ------------------------------------------------------------------------- */
 
 const TARGET_HEIGHT = 0.62;      // how tall the toy reads in world units
 const HOVER_BASE = 0.42;         // resting gap under the body centre
-const FOLLOW_DISTANCE = 1.7;     // comfortable trailing distance from player
-const LEASH_RADIUS = 5.0;        // it never wanders far from its spawn spot
 
 function rand(a, b) {
   return a + Math.random() * (b - a);
@@ -36,7 +34,6 @@ export function createOctopusNPC({
   scene,
   anchor,
   groundY,
-  getPlayer,
 }) {
   const group = new THREE.Group();
   group.name = 'OctopusNPC';
@@ -59,8 +56,6 @@ export function createOctopusNPC({
 
   const uniforms = {
     uTime: { value: 0 },
-    uTrailDir: { value: new THREE.Vector2(0, 0) },
-    uTrail: { value: 0 },
     uBob: { value: 0 },
   };
 
@@ -71,11 +66,8 @@ export function createOctopusNPC({
   let disposed = false;
 
   const home = new THREE.Vector2(anchor.x, anchor.z);
-  const playerPos = new THREE.Vector2(anchor.x, anchor.z);
 
   // Live state ---------------------------------------------------------------
-  const vel = new THREE.Vector2(0, 0); // horizontal velocity (world xz)
-  const pos = new THREE.Vector2(anchor.x, anchor.z);
   let hoverY = groundY + HOVER_BASE;
   let bounceVel = 0;
   let bounceY = 0;
@@ -137,59 +129,10 @@ export function createOctopusNPC({
   function update(elapsed, dt) {
     uniforms.uTime.value = elapsed;
 
-    const player = getPlayer ? getPlayer() : null;
-    if (player) playerPos.set(player.x, player.z);
-
-    // --- choose a target spot ------------------------------------------------
-    // Idle drift uses two slow, incommensurate sines so it never loops neatly.
-    const driftX = Math.sin(elapsed * 0.31 + 1.7) * 0.5 + Math.sin(elapsed * 0.17) * 0.28;
-    const driftZ = Math.cos(elapsed * 0.24 + 0.4) * 0.46 + Math.cos(elapsed * 0.13 + 2.1) * 0.24;
-
-    let targetX = home.x + driftX;
-    let targetZ = home.y + driftZ;
-
-    if (player) {
-      const toPlayer = new THREE.Vector2(
-        playerPos.x - pos.x,
-        playerPos.y - pos.y
-      );
-      const dist = Math.max(toPlayer.length(), 0.001);
-      const playerFromHome = playerPos.distanceTo(home);
-
-      // Stay engaged with the player while they're around the plaza. The
-      // target sits one comfortable gap away, so the toy both follows and
-      // politely backs off if the avatar walks into it.
-      if (playerFromHome < LEASH_RADIUS + 3.0) {
-        toPlayer.multiplyScalar(1 / dist);
-        let fx = playerPos.x - toPlayer.x * FOLLOW_DISTANCE;
-        let fz = playerPos.y - toPlayer.y * FOLLOW_DISTANCE;
-        // Keep the follow point inside the octopus's home playground.
-        const off = new THREE.Vector2(fx - home.x, fz - home.y);
-        if (off.length() > LEASH_RADIUS) {
-          off.setLength(LEASH_RADIUS);
-          fx = home.x + off.x;
-          fz = home.y + off.y;
-        }
-        // A little orbit around the avatar keeps it from parking robotically.
-        const orbit = Math.min(dist, 3.0) * 0.16;
-        targetX = fx + Math.cos(elapsed * 0.9) * orbit;
-        targetZ = fz + Math.sin(elapsed * 0.9) * orbit;
-      }
-    }
-
-    // --- smooth spring movement ---------------------------------------------
-    const stiff = 2.6;
-    const damping = 2.4;
-    vel.x += (targetX - pos.x) * stiff * dt - vel.x * damping * dt;
-    vel.y += (targetZ - pos.y) * stiff * dt - vel.y * damping * dt;
-    const speed = vel.length();
-    const maxSpeed = 2.4;
-    if (speed > maxSpeed) vel.multiplyScalar(maxSpeed / speed);
-    pos.x += vel.x * dt;
-    pos.y += vel.y * dt;
-
-    group.position.x = pos.x;
-    group.position.z = pos.y;
+    // It stays put at its spawn spot — no walking, no following. Only the
+    // vertical hover and in-place personality motion are animated.
+    group.position.x = home.x;
+    group.position.z = home.y;
 
     // --- personality timers --------------------------------------------------
     lookTimer -= dt;
@@ -241,33 +184,14 @@ export function createOctopusNPC({
     }
 
     // --- facing + tilt -------------------------------------------------------
-    // Look toward the player when close, otherwise wander with curiosity.
-    // The toy's painted face points down local -Z, so add π when aiming its
-    // "forward" axis at a world direction.
-    let wantYaw = curiosity;
-    if (player) {
-      const dx = playerPos.x - pos.x;
-      const dz = playerPos.y - pos.y;
-      if (dx * dx + dz * dz > 2.2 * 2.2) {
-        wantYaw = Math.atan2(-dx, -dz) + curiosity * 0.4;
-      }
-    }
-    // Facing should lag slightly behind motion for a soft, floaty feel.
-    if (speed > 0.12) {
-      const moveYaw = Math.atan2(-vel.x, -vel.y);
-      wantYaw = wantYaw * 0.35 + moveYaw * 0.65;
-    }
-    facing = dampAngle(facing, wantYaw, 2.2, dt);
+    // It looks around curiously in place, with a gentle float wobble.
+    facing = dampAngle(facing, curiosity, 2.2, dt);
     yawGroup.rotation.y = facing + spinOffset;
 
-    // Tilt into the movement direction (in world space, applied inside yaw).
-    const localVX = Math.cos(-facing) * vel.x - Math.sin(-facing) * vel.y;
-    const localVZ = Math.sin(-facing) * vel.x + Math.cos(-facing) * vel.y;
-    const tiltX = THREE.MathUtils.clamp(-localVZ * 0.09, -0.16, 0.16);
-    const tiltZ = THREE.MathUtils.clamp(localVX * 0.09, -0.16, 0.16);
-    const wobble = Math.sin(elapsed * 0.8) * 0.035;
-    tiltGroup.rotation.x = damp(tiltGroup.rotation.x, tiltX + wobble, 4, dt);
-    tiltGroup.rotation.z = damp(tiltGroup.rotation.z, tiltZ + Math.cos(elapsed * 0.7) * 0.03, 4, dt);
+    const wobble = Math.sin(elapsed * 0.8) * 0.045;
+    const sway = Math.cos(elapsed * 0.7) * 0.04;
+    tiltGroup.rotation.x = damp(tiltGroup.rotation.x, wobble, 4, dt);
+    tiltGroup.rotation.z = damp(tiltGroup.rotation.z, sway, 4, dt);
 
     // --- squash & stretch ----------------------------------------------------
     const sy = 1 + squash;
@@ -275,11 +199,6 @@ export function createOctopusNPC({
     squashGroup.scale.set(sxz, sy, sxz);
 
     // --- tentacle shader react ----------------------------------------------
-    const invYaw = -yawGroup.rotation.y;
-    const tx = Math.cos(invYaw) * vel.x - Math.sin(invYaw) * vel.y;
-    const tz = Math.sin(invYaw) * vel.x + Math.cos(invYaw) * vel.y;
-    uniforms.uTrailDir.value.set(tx, tz);
-    uniforms.uTrail.value = damp(uniforms.uTrail.value, Math.min(1, speed / maxSpeed), 5, dt);
     uniforms.uBob.value = damp(uniforms.uBob.value, verticalSpeed * 2.5, 6, dt);
 
     // --- contact shadow ------------------------------------------------------
@@ -288,8 +207,8 @@ export function createOctopusNPC({
       0.35,
       1.4
     );
-    shadow.position.x = pos.x;
-    shadow.position.z = pos.y;
+    shadow.position.x = home.x;
+    shadow.position.z = home.y;
     shadow.scale.setScalar(1.15 * heightFactor);
     shadow.material.opacity = 0.34 / heightFactor;
 
@@ -352,8 +271,6 @@ function injectShaders(mat, uniforms) {
         '#include <common>',
         `#include <common>
          uniform float uTime;
-         uniform vec2 uTrailDir;
-         uniform float uTrail;
          uniform float uBob;`
       )
       .replace(
@@ -377,10 +294,6 @@ function injectShaders(mat, uniforms) {
            vec2 radial = normalize(transformed.xz + vec2(0.0001));
            transformed.x += radial.x * wig * tw;
            transformed.z += radial.y * wig * tw;
-
-           // Trail behind horizontal motion (uTrailDir points along velocity).
-           transformed.x -= uTrailDir.x * uTrail * tw * tw * 0.22;
-           transformed.z -= uTrailDir.y * uTrail * tw * tw * 0.22;
 
            // Drag tips with vertical bob + stretch along the tentacle.
            transformed.y += (uBob * 0.035 + sin(uTime * 1.1 + ph) * 0.018) * tw;
