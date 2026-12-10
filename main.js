@@ -1306,7 +1306,7 @@ Promise.all([
   prepareBuilding(
     spaRoot,
     {
-      passThrough: /water|fall|foam|flowerWhite_transparent/i,
+      passThrough: /water|fall|foam|flowerWhite_transparent|transparent_glow/i,
       castShadow: false,
     }
   );

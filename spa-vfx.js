@@ -145,7 +145,7 @@ export function createSpaVFX({ scene, spaRoot, getNight = () => 0 }) {
         amp: /^Trees_/.test(obj.name) ? 0.012 : 0.006,
       });
     }
-    if (/glow/i.test(matName) && !/water|fall|foam/i.test(matName) && mat.emissive) {
+    if (/glow/i.test(matName) && !/water|fall|foam|transparent/i.test(matName) && mat.emissive) {
       if (!glowMats.has(mat.uuid)) {
         glowMats.set(mat.uuid, {
           mat,
@@ -164,25 +164,31 @@ export function createSpaVFX({ scene, spaRoot, getNight = () => 0 }) {
   /* ---------------------------------------------------------------------
      1 · Water surfaces — animated shader (ripples + soft reflections)
      --------------------------------------------------------------------- */
-  const waterMeshes = [];
-  const waterWorldBox = new THREE.Box3();
-  let hasWaterBox = false;
+  // The spa GLB evolved between versions: the pool surface has been tagged as
+  // `water_glow` and, more recently, `c48c2d4_transparent_glow`. Rather than
+  // hard-coding one name, treat every large flat transparent-glow quad as a
+  // candidate and animate the biggest one (the real pool surface).
+  const waterCandidates = [];
   spaRoot.traverse((obj) => {
     if (!obj.isMesh) return;
     const matName = (Array.isArray(obj.material) ? obj.material[0] : obj.material)?.name || '';
-    if (!/^(water_glow|waterLight_transparent_glow|c9be2e6_transparent)$/i.test(matName)) return;
+    if (!/water_glow|transparent_glow/i.test(matName)) return;
+    if (/fall|foam|flower/i.test(matName)) return;
     const box = new THREE.Box3().setFromObject(obj);
-    if (box.max.y - box.min.y > 0.6) return; // only the flat surface layers
-    if (!hasWaterBox) {
-      waterWorldBox.copy(box);
-      hasWaterBox = true;
-    } else {
-      waterWorldBox.union(box);
-    }
-    // Replace the main surface only; the thinner rings keep their original
-    // material so the pool doesn't stack four transparent shader layers.
-    if (/^water_glow$/i.test(matName)) waterMeshes.push(obj);
+    if (box.max.y - box.min.y > 0.6) return; // only flat surface layers
+    const size = box.getSize(new THREE.Vector3());
+    waterCandidates.push({ obj, box, area: size.x * size.z });
   });
+  waterCandidates.sort((a, b) => b.area - a.area);
+
+  const waterMeshes = [];
+  const waterWorldBox = new THREE.Box3();
+  let hasWaterBox = false;
+  if (waterCandidates.length) {
+    waterMeshes.push(waterCandidates[0].obj);
+    waterWorldBox.copy(waterCandidates[0].box);
+    hasWaterBox = true;
+  }
 
   const waterCenter = hasWaterBox
     ? waterWorldBox.getCenter(new THREE.Vector3())
