@@ -9,6 +9,7 @@ import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js'
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { createFantasyVFX } from './vfx.js';
+import { createSpaVFX } from './spa-vfx.js';
 import { createModalFrame } from './modal.js';
 
 // --- DOM Elements ---
@@ -856,6 +857,7 @@ const toonGradientMap = (() => {
 
 const toonMaterialCache = new Map();
 let fantasyVFX = null;
+let spaVFX = null;
 let currentNightFactor = 0;
 
 function toToonMaterial(src) {
@@ -903,7 +905,7 @@ function toToonMaterial(src) {
 // enable the right shadows and register it for collision/raycasting. Used for
 // the academy, its bridge and the spawn plaza so the whole merged world shares
 // the same textures/palette as our pavilion instead of an imported PBR look.
-function prepareBuilding(root, { passThrough = /cloud/i } = {}) {
+function prepareBuilding(root, { passThrough = /cloud/i, castShadow = true } = {}) {
   root.updateMatrixWorld(true);
   root.traverse((child) => {
     if (!child.isMesh) return;
@@ -912,7 +914,7 @@ function prepareBuilding(root, { passThrough = /cloud/i } = {}) {
     const isPass = passThrough.test(name) || passThrough.test(matName);
     const isFlat = /floor|dais|deck|platform|paving|pattern|ground/i.test(name);
 
-    child.castShadow = !isFlat && !isPass;
+    child.castShadow = castShadow && !isFlat && !isPass;
     child.receiveShadow = true;
 
     const srcMats = Array.isArray(child.material) ? child.material : [child.material];
@@ -1077,6 +1079,8 @@ const SPAWN_CENTER_X = 0;
 const SPAWN_CENTER_Z = 0;
 const ACADEMY_CENTER_Z = -26;   // north gate (-Z)
 const EXPLORE_CENTER_X = 26;    // east gate (+X)
+const SPA_CENTER_X = -26;       // west gate (-X) · sky spa island
+const SPA_CENTER_Z = 0;
 
 // The spawn plaza GLB baked its entrance staircase into the plaza meshes.
 // Strip every triangle beyond z = 9.2 (the plaza rim) so only the round
@@ -1188,6 +1192,27 @@ function stoneBox(root, nodeNames) {
   return found ? out : new THREE.Box3().setFromObject(root);
 }
 
+// The spa GLB is authored with its deck centred at the origin and its front
+// landing (+Z) pointing away. Rotate it so the landing faces the hub (+X when
+// placed west), scale it to the shared footprint, and sit its deck on DECK_Y.
+function normalizeSpaIsland(root) {
+  const s = WORLD_TARGET_SIZE / 28.5;
+  root.scale.setScalar(s);
+  root.rotation.y = Math.PI / 2;
+  root.updateMatrixWorld(true);
+
+  const deck = root.getObjectByName('Deck');
+  const deckBox = deck
+    ? new THREE.Box3().setFromObject(deck)
+    : new THREE.Box3().setFromObject(root);
+  const center = deckBox.getCenter(new THREE.Vector3());
+  root.position.x -= center.x;
+  root.position.z -= center.z;
+  root.position.y += DECK_Y - deckBox.max.y;
+  root.updateMatrixWorld(true);
+  return s;
+}
+
 function addBridgeLamps(bridgeRoot, sB) {
   for (const pz of [-6.8, -2.3, 2.3, 6.8]) {
     const lLight = new THREE.PointLight(0xfde047, 0, 7, 1.6);
@@ -1215,12 +1240,14 @@ Promise.all([
   loadGLBAsync('./futuristic_career_academy.glb'),
   loadGLBAsync('./spawn_plaza.glb'),
   loadGLBAsync('./pastel_cloud_bridge.glb'),
-]).then(([exploreGltf, academyGltf, spawnGltf, bridgeGltf]) => {
+  loadGLBAsync('./sky_spa_island.glb'),
+]).then(([exploreGltf, academyGltf, spawnGltf, bridgeGltf, spaGltf]) => {
   const missing = [];
   if (!exploreGltf?.scene) missing.push('explore.glb');
   if (!academyGltf?.scene) missing.push('futuristic_career_academy.glb');
   if (!spawnGltf?.scene) missing.push('spawn_plaza.glb');
   if (!bridgeGltf?.scene) missing.push('pastel_cloud_bridge.glb');
+  if (!spaGltf?.scene) missing.push('sky_spa_island.glb');
   if (missing.length) {
     console.error('Failed to load:', missing.join(', '));
     loadingProgress.textContent = 'Failed to load GLB. Serve via HTTP server.';
@@ -1259,15 +1286,29 @@ Promise.all([
   spawnRoot.position.x = SPAWN_CENTER_X;
   spawnRoot.position.z = SPAWN_CENTER_Z;
 
-  pavilionRoot.add(exploreRoot, academyRoot, spawnRoot);
+  // --- 4 · Raoul's sky spa island (west gate, -X) ---------------------
+  const spaRoot = spaGltf.scene;
+  spaRoot.name = 'SkySpaIsland';
+  normalizeSpaIsland(spaRoot);
+  spaRoot.position.x += SPA_CENTER_X;
+  spaRoot.position.z += SPA_CENTER_Z;
 
-  // Our toon/material + texture pipeline across all three islands. None of
+  pavilionRoot.add(exploreRoot, academyRoot, spawnRoot, spaRoot);
+
+  // Our toon/material + texture pipeline across all four islands. None of
   // Raoul's raw PBR look survives; clouds/water/crystals are visual-only.
   prepareBuilding(exploreRoot);
   prepareBuilding(academyRoot, { passThrough: /cloud/i });
   prepareBuilding(
     spawnRoot,
     { passThrough: /cloud|water|star_ornament|celestial_crystal|crystal_core/i }
+  );
+  prepareBuilding(
+    spaRoot,
+    {
+      passThrough: /water|fall|foam|flowerWhite_transparent/i,
+      castShadow: false,
+    }
   );
 
   addSpawnFountain(spawnRoot);
@@ -1292,6 +1333,7 @@ Promise.all([
   const spawnStone = stoneBox(spawnRoot, ['Spawn_Cream_Stone']);
   const academyStone = stoneBox(academyRoot, ['Cream_Stone']);
   const exploreStone = stoneBox(exploreRoot, ['IslandSlab_Rim']);
+  const spaStone = stoneBox(spaRoot, ['Deck']);
 
   function addBridge({ near, far, axis }) {
     const bridge = bridgeGltf.scene.clone(true);
@@ -1314,6 +1356,8 @@ Promise.all([
   addBridge({ near: spawnStone.min.z, far: academyStone.max.z, axis: 'z' });
   // Plaza -> explore pavilion (+X gate).
   addBridge({ near: spawnStone.max.x, far: exploreStone.min.x, axis: 'x' });
+  // Plaza -> sky spa island (-X gate, the other side of the hub).
+  addBridge({ near: spawnStone.min.x, far: spaStone.max.x, axis: 'x' });
 
   // Warm lamps around the spawn plaza rim (world-space so sizing is stable).
   for (let i = 0; i < 8; i++) {
@@ -1391,8 +1435,21 @@ Promise.all([
     entrance: academyEntrance,
     getNight: () => currentNightFactor,
   });
+
+  // Living spa layer: animated water/waterfall, steam, mist, motes, leaves.
+  if (spaVFX) {
+    spaVFX.dispose();
+    spaVFX = null;
+  }
+  spaVFX = createSpaVFX({
+    scene,
+    spaRoot,
+    getNight: () => currentNightFactor,
+  });
+
   if (new URLSearchParams(window.location.search).has('debug')) {
     window.__TES3D_VFX__ = fantasyVFX;
+    window.__TES3D_SPA_VFX__ = spaVFX;
   }
 
   loadingOverlay.classList.add('hidden');
@@ -1536,8 +1593,10 @@ const TELEPORT_SPOTS = {
   spawn: { name: 'Spawn Plaza', x: SPAWN_CENTER_X, z: SPAWN_CENTER_Z + 3.0, look: 'academy' },
   academy: { name: 'Career Academy', x: 0, z: ACADEMY_CENTER_Z + 2.4, look: 'academy' },
   explore: { name: 'Explore Pavilion', x: EXPLORE_CENTER_X - 1.6, z: 0, look: 'explore' },
+  spa: { name: 'Sky Spa', x: SPA_CENTER_X + 5.2, z: 0, look: 'spa' },
   bridgeNorth: { name: 'North Bridge', x: 0, z: -13, look: 'academy' },
   bridgeEast: { name: 'East Bridge', x: 13, z: 0, look: 'explore' },
+  bridgeWest: { name: 'West Bridge', x: -13, z: 0, look: 'spa' },
 };
 
 const teleportButtons = document.querySelectorAll('.teleport-btn');
@@ -1571,8 +1630,12 @@ function frameCameraOnCharacter(spot) {
       characterGroup.position.y + EYE_HEIGHT,
       characterGroup.position.z
     );
-    const lookX = spot.look === 'explore' ? EXPLORE_CENTER_X : 0;
-    const lookZ = spot.look === 'explore' ? 0 : ACADEMY_CENTER_Z;
+    const lookX =
+      spot.look === 'explore' ? EXPLORE_CENTER_X :
+      spot.look === 'spa' ? SPA_CENTER_X : 0;
+    const lookZ =
+      spot.look === 'explore' ? 0 :
+      spot.look === 'spa' ? 0 : ACADEMY_CENTER_Z;
     camera.lookAt(lookX, characterGroup.position.y + EYE_HEIGHT, lookZ);
     return;
   }
@@ -1904,10 +1967,12 @@ const WALK_DISCS = [
   { x: SPAWN_CENTER_X, z: SPAWN_CENTER_Z, r: 6.95 },
   { x: 0, z: ACADEMY_CENTER_Z, r: 6.95 },
   { x: EXPLORE_CENTER_X, z: 0, r: 6.95 },
+  { x: SPA_CENTER_X, z: 0, r: 6.95 },
 ];
 const WALK_CORRIDORS = [
   { x0: -1.45, x1: 1.45, z0: ACADEMY_CENTER_Z, z1: SPAWN_CENTER_Z },
   { x0: 0, x1: EXPLORE_CENTER_X, z0: -1.45, z1: 1.45 },
+  { x0: SPA_CENTER_X, x1: 0, z0: -1.45, z1: 1.45 },
 ];
 
 function hasSupportAt(x, z) {
@@ -2287,6 +2352,8 @@ function animate() {
 
   // Magical VFX (particles, sparkles, portal, leaves, clouds, mist, ring).
   if (fantasyVFX) fantasyVFX.update(elapsed, dt);
+  // Sky spa layer (water, waterfall splash, steam, motes, swaying plants).
+  if (spaVFX) spaVFX.update(elapsed, dt);
 
   composer.render();
 }
@@ -2300,6 +2367,10 @@ window.addEventListener('pagehide', () => {
   if (fantasyVFX) {
     fantasyVFX.dispose();
     fantasyVFX = null;
+  }
+  if (spaVFX) {
+    spaVFX.dispose();
+    spaVFX = null;
   }
   scene.traverse((obj) => {
     if (obj.geometry) obj.geometry.dispose();
