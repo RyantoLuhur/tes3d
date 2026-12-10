@@ -238,7 +238,6 @@ function applyProceduralCharacterPose(dt, motion) {
   const isMoving = motion === 'walk' || motion === 'run';
   const isRun = motion === 'run';
   const isJump = motion === 'jump';
-  const isFly = motion === 'fly';
 
   if (isMoving) {
     charWalkPhase += dt * (isRun ? 11.5 : 7.4);
@@ -302,27 +301,6 @@ function applyProceduralCharacterPose(dt, motion) {
     cloakPitch = isRun ? 0.40 : 0.18 + Math.max(0, swing) * 0.10;
     cloakRoll = Math.sin(phase * 0.5) * 0.05;
     bob = Math.abs(Math.sin(phase)) * (isRun ? 0.030 : 0.015);
-  } else if (isFly) {
-    // Gentle gliding pose: arms spread wide, legs trailing, cloak billowing.
-    const glide = Math.sin(idle * 1.8);
-    legLPitch = 0.28 + glide * 0.03;
-    legRPitch = 0.16 - glide * 0.03;
-    kneeL = 0.34;
-    kneeR = 0.5;
-    armLPitch = -0.16;
-    armRPitch = -0.16;
-    armLRoll = -1.18;
-    armRRoll = 1.18;
-    elbowL = -0.1;
-    elbowR = -0.1;
-    spinePitch = -0.06;
-    spineYaw = Math.sin(idle * 0.5) * 0.05;
-    headPitch = 0.12;
-    cloakPitch = 0.78 + glide * 0.05;
-    cloakRoll = Math.sin(idle * 0.9) * 0.06;
-    fingerCurl = 0.1;
-    fingerSpread = 0.14;
-    bob = Math.sin(idle * 2.2) * 0.02;
   } else if (isJump) {
     legLPitch = -0.45;
     legRPitch = 0.18;
@@ -395,19 +373,8 @@ let exploreMode = 'orbit'; // 'orbit' | 'fps' | 'top'
 const keys = { w: false, a: false, s: false, d: false, shift: false };
 let velocityY = 0;
 let isGrounded = true;
-let isFlying = false;
 const GRAVITY = -14.0;
 const JUMP_FORCE = 4.6;
-const FLY_HEIGHT = 3.4;
-
-function toggleFlight() {
-  if (!characterGroup.visible) return; // hidden while in first person
-  isFlying = !isFlying;
-  // Taking off and dropping both start from zero vertical speed; gravity (or
-  // the smooth hover) takes over from there.
-  velocityY = 0;
-  isGrounded = false;
-}
 
 window.addEventListener('keydown', (e) => {
   // Never let WASD/jump fire while the user is typing in a field.
@@ -438,44 +405,6 @@ renderer.domElement.addEventListener('click', () => {
   if (exploreMode === 'fps' && !fpsControls.isLocked) {
     fpsControls.lock();
   }
-});
-
-// Double-click the avatar to take off; double-click again to drop back down.
-const flightRay = new THREE.Raycaster();
-const flightNdc = new THREE.Vector2();
-const charScreenCenter = new THREE.Vector3();
-
-function pickCharacter(e) {
-  if (!charModel || !characterGroup.visible) return false;
-  const rect = renderer.domElement.getBoundingClientRect();
-  flightNdc.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
-  flightNdc.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
-  flightRay.setFromCamera(flightNdc, camera);
-  // Fast, exact path: the pointer is over the skinned mesh itself.
-  if (flightRay.intersectObject(characterGroup, true).length > 0) return true;
-
-  // Forgiving path: the avatar is small on screen and skinned-mesh picking can
-  // miss between animated limbs, so also accept clicks near its projected body.
-  charScreenCenter.set(
-    characterGroup.position.x,
-    characterGroup.position.y + CHARACTER_HEIGHT * 0.5,
-    characterGroup.position.z
-  ).project(camera);
-  if (charScreenCenter.z > 1) return false; // behind the camera
-  const px = rect.left + (charScreenCenter.x * 0.5 + 0.5) * rect.width;
-  const py = rect.top + (-charScreenCenter.y * 0.5 + 0.5) * rect.height;
-  const camDist = Math.max(camera.position.distanceTo(characterGroup.position), 0.1);
-  const bodyPx =
-    (CHARACTER_HEIGHT / camDist) *
-    (rect.height / (2 * Math.tan(THREE.MathUtils.degToRad(camera.fov * 0.5))));
-  const radius = Math.min(90, Math.max(30, bodyPx * 0.6));
-  return Math.hypot(e.clientX - px, e.clientY - py) <= radius;
-}
-
-renderer.domElement.addEventListener('dblclick', (e) => {
-  if (!pickCharacter(e)) return;
-  e.preventDefault();
-  toggleFlight();
 });
 
 // --- Lighting (Dreamy Pastel Daylight) ---
@@ -1615,7 +1544,7 @@ function setExploreMode(mode) {
     controls.enabled = true;
     characterGroup.visible = true;
     fpsCrosshair.classList.add('hidden');
-    controlsHint.textContent = 'Drag to orbit · Scroll to zoom · Right-drag to pan · Double-click the avatar to fly';
+    controlsHint.textContent = 'Drag to orbit · Scroll to zoom · Right-drag to pan';
     setCameraPreset('iso');
   } else if (mode === 'fps') {
     controls.enabled = false;
@@ -1647,7 +1576,7 @@ function setExploreMode(mode) {
       characterGroup.position.z + 5.5
     );
     controls.update();
-    controlsHint.textContent = 'WASD to move · Drag to rotate camera · Scroll to zoom · Space to jump · Double-click the avatar to fly';
+    controlsHint.textContent = 'WASD to move · Drag to rotate camera · Scroll to zoom · Space to jump';
   }
 }
 
@@ -1752,7 +1681,6 @@ function teleportTo(key) {
   characterGroup.position.set(spot.x, groundY + 0.01, spot.z);
   velocityY = 0;
   isGrounded = true;
-  isFlying = false;
 
   frameCameraOnCharacter(spot);
   showTeleportToast(spot.name);
@@ -2110,7 +2038,6 @@ function updateCharacterMovement(dt) {
     characterGroup.position.copy(spawnPoint);
     velocityY = 0;
     isGrounded = true;
-    isFlying = false;
   }
 
   const groundY = getGroundHeight(
@@ -2119,14 +2046,8 @@ function updateCharacterMovement(dt) {
     characterGroup.position.y
   );
 
-  if (isFlying) {
-    // Smoothly hover a fixed height above the floor, with a soft breathing bob.
-    const targetY = groundY + FLY_HEIGHT + Math.sin(performance.now() * 0.0012) * 0.16;
-    characterGroup.position.y += (targetY - characterGroup.position.y) * Math.min(1, dt * 2.6);
-    velocityY = 0;
-    isGrounded = false;
-  } else if (!isGrounded || characterGroup.position.y > groundY) {
-    // Vertical jump & gravity physics
+  // Vertical jump & gravity physics
+  if (!isGrounded || characterGroup.position.y > groundY) {
     velocityY += GRAVITY * dt;
     characterGroup.position.y += velocityY * dt;
     if (characterGroup.position.y <= groundY) {
@@ -2191,7 +2112,6 @@ function updateCharacterMovement(dt) {
 }
 
 function getCharacterMotion() {
-  if (isFlying) return 'fly';
   if (exploreMode !== 'fps' && exploreMode !== 'top') return 'idle';
   if (!isGrounded) return 'jump';
   const moving = keys.w || keys.a || keys.s || keys.d;
@@ -2234,8 +2154,6 @@ if (new URLSearchParams(window.location.search).has('debug')) {
     get academyEntrance() { return academyEntrance; },
     get lampLights() { return lampLights; },
     get modalScreens() { return modalScreens; },
-    get isFlying() { return isFlying; },
-    toggleFlight,
   };
 }
 
@@ -2256,8 +2174,7 @@ function pickModalScreen(e) {
 // Cursor affordance: the pointer turns into a hand over any holo screen.
 renderer.domElement.addEventListener('pointermove', (e) => {
   if (exploreMode === 'fps') return;
-  renderer.domElement.style.cursor =
-    pickModalScreen(e) || pickCharacter(e) ? 'pointer' : '';
+  renderer.domElement.style.cursor = pickModalScreen(e) ? 'pointer' : '';
 });
 
 const modalFrame = createModalFrame({
