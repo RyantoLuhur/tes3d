@@ -443,6 +443,7 @@ renderer.domElement.addEventListener('click', () => {
 // Double-click the avatar to take off; double-click again to drop back down.
 const flightRay = new THREE.Raycaster();
 const flightNdc = new THREE.Vector2();
+const charScreenCenter = new THREE.Vector3();
 
 function pickCharacter(e) {
   if (!charModel || !characterGroup.visible) return false;
@@ -450,7 +451,25 @@ function pickCharacter(e) {
   flightNdc.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
   flightNdc.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
   flightRay.setFromCamera(flightNdc, camera);
-  return flightRay.intersectObject(characterGroup, true).length > 0;
+  // Fast, exact path: the pointer is over the skinned mesh itself.
+  if (flightRay.intersectObject(characterGroup, true).length > 0) return true;
+
+  // Forgiving path: the avatar is small on screen and skinned-mesh picking can
+  // miss between animated limbs, so also accept clicks near its projected body.
+  charScreenCenter.set(
+    characterGroup.position.x,
+    characterGroup.position.y + CHARACTER_HEIGHT * 0.5,
+    characterGroup.position.z
+  ).project(camera);
+  if (charScreenCenter.z > 1) return false; // behind the camera
+  const px = rect.left + (charScreenCenter.x * 0.5 + 0.5) * rect.width;
+  const py = rect.top + (-charScreenCenter.y * 0.5 + 0.5) * rect.height;
+  const camDist = Math.max(camera.position.distanceTo(characterGroup.position), 0.1);
+  const bodyPx =
+    (CHARACTER_HEIGHT / camDist) *
+    (rect.height / (2 * Math.tan(THREE.MathUtils.degToRad(camera.fov * 0.5))));
+  const radius = Math.min(90, Math.max(30, bodyPx * 0.6));
+  return Math.hypot(e.clientX - px, e.clientY - py) <= radius;
 }
 
 renderer.domElement.addEventListener('dblclick', (e) => {
