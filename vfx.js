@@ -144,7 +144,9 @@ export function createFantasyVFX({
   /* =====================================================================
      1 · MAGICAL FLOATING PARTICLES (gold · white · cyan · lavender)
      ===================================================================== */
-  const magicCount = 760;
+  // Kept deliberately light (100–150) so the merged four-island world stays
+  // smooth on mobile; the dedicated hub layer adds its own small budget.
+  const magicCount = 140;
   const mPos = new Float32Array(magicCount * 3);
   const mSeed = new Float32Array(magicCount);
   const mSize = new Float32Array(magicCount);

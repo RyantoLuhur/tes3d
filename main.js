@@ -10,6 +10,7 @@ import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { createFantasyVFX } from './vfx.js';
 import { createSpaVFX } from './spa-vfx.js';
+import { createHubVFX } from './hub-vfx.js';
 import { createModalFrame } from './modal.js';
 
 // --- DOM Elements ---
@@ -858,6 +859,7 @@ const toonGradientMap = (() => {
 const toonMaterialCache = new Map();
 let fantasyVFX = null;
 let spaVFX = null;
+let hubVFX = null;
 let currentNightFactor = 0;
 
 function toToonMaterial(src) {
@@ -1081,6 +1083,7 @@ const ACADEMY_CENTER_Z = -26;   // north gate (-Z)
 const EXPLORE_CENTER_X = 26;    // east gate (+X)
 const SPA_CENTER_X = -26;       // west gate (-X) · sky spa island
 const SPA_CENTER_Z = 0;
+const HUB_CENTER_Z = 26;        // south gate (+Z) · PLOTOS floating hub
 
 // The spawn plaza GLB baked its entrance staircase into the plaza meshes.
 // Strip every triangle beyond z = 9.2 (the plaza rim) so only the round
@@ -1099,20 +1102,48 @@ function removeSpawnStairs(root, zCut = 9.2) {
       const keep = [];
       for (let i = 0; i < src.length; i += 3) {
         const a = src[i], b = src[i + 1], c = src[i + 2];
-        const zAvg = (pos.getZ(a) + pos.getZ(b) + pos.getZ(c)) / 3;
-        if (zAvg < zCut) keep.push(a, b, c);
+        // Drop any triangle that reaches past the rim, not just those whose
+        // centroid is past it — otherwise a single far vertex (a "torn" stair
+        // tread) leaves the bounding box stretched toward the void and the
+        // south gate looks misaligned.
+        if (pos.getZ(a) < zCut && pos.getZ(b) < zCut && pos.getZ(c) < zCut) {
+          keep.push(a, b, c);
+        }
       }
       if (keep.length === src.length) return;
-      const Type = pos.count > 65535 ? Uint32Array : Uint16Array;
-      geo.setIndex(new THREE.BufferAttribute(new Type(keep), 1));
+
+      // Compact the geometry: remap indices to only the surviving vertices and
+      // rebuild every attribute, so no orphaned stair vertex remains to skew
+      // geometry.boundingBox (which stoneBox()/normalizeBuilding() rely on).
+      const vertMap = new Map();
+      const newIndex = [];
+      for (const vi of keep) {
+        if (!vertMap.has(vi)) vertMap.set(vi, vertMap.size);
+        newIndex.push(vertMap.get(vi));
+      }
+      for (const key of Object.keys(geo.attributes)) {
+        const attr = geo.attributes[key];
+        const itemSize = attr.itemSize;
+        const old = attr.array;
+        const arr = new old.constructor(vertMap.size * itemSize);
+        for (const [oldIdx, newIdx] of vertMap) {
+          for (let k = 0; k < itemSize; k++) {
+            arr[newIdx * itemSize + k] = old[oldIdx * itemSize + k];
+          }
+        }
+        geo.setAttribute(key, new THREE.BufferAttribute(arr, itemSize, attr.normalized));
+      }
+      const Type = newIndex.length > 65535 ? Uint32Array : Uint16Array;
+      geo.setIndex(new THREE.BufferAttribute(new Type(newIndex), 1));
     } else {
       // Non-indexed primitives: drop whole triangles from every attribute.
       const triCount = pos.count / 3;
       const keep = [];
       for (let t = 0; t < triCount; t++) {
         const a = t * 3, b = a + 1, c = a + 2;
-        const zAvg = (pos.getZ(a) + pos.getZ(b) + pos.getZ(c)) / 3;
-        if (zAvg < zCut) keep.push(a, b, c);
+        if (pos.getZ(a) < zCut && pos.getZ(b) < zCut && pos.getZ(c) < zCut) {
+          keep.push(a, b, c);
+        }
       }
       if (keep.length === pos.count) return;
       for (const key of Object.keys(geo.attributes)) {
@@ -1241,13 +1272,15 @@ Promise.all([
   loadGLBAsync('./spawn_plaza.glb'),
   loadGLBAsync('./pastel_cloud_bridge.glb'),
   loadGLBAsync('./sky_spa_island.glb'),
-]).then(([exploreGltf, academyGltf, spawnGltf, bridgeGltf, spaGltf]) => {
+  loadGLBAsync('./plotos_floating_hub.glb'),
+]).then(([exploreGltf, academyGltf, spawnGltf, bridgeGltf, spaGltf, hubGltf]) => {
   const missing = [];
   if (!exploreGltf?.scene) missing.push('explore.glb');
   if (!academyGltf?.scene) missing.push('futuristic_career_academy.glb');
   if (!spawnGltf?.scene) missing.push('spawn_plaza.glb');
   if (!bridgeGltf?.scene) missing.push('pastel_cloud_bridge.glb');
   if (!spaGltf?.scene) missing.push('sky_spa_island.glb');
+  if (!hubGltf?.scene) missing.push('plotos_floating_hub.glb');
   if (missing.length) {
     console.error('Failed to load:', missing.join(', '));
     loadingProgress.textContent = 'Failed to load GLB. Serve via HTTP server.';
@@ -1293,7 +1326,21 @@ Promise.all([
   spaRoot.position.x += SPA_CENTER_X;
   spaRoot.position.z += SPA_CENTER_Z;
 
-  pavilionRoot.add(exploreRoot, academyRoot, spawnRoot, spaRoot);
+  // --- 5 · PLOTOS floating hub (south gate, +Z) -----------------------
+  // The hub's stair entrance points local +Z, so turn it 180° to face the
+  // spawn plaza. Its stone platform is a 20-unit disc; scale it to the same
+  // visible footprint as the other islands and sit its terrace on DECK_Y.
+  const hubRoot = hubGltf.scene;
+  hubRoot.name = 'PlotosHub';
+  hubRoot.rotation.y = Math.PI;
+  const hubScale = WORLD_TARGET_SIZE / 20;
+  hubRoot.scale.setScalar(hubScale);
+  hubRoot.updateMatrixWorld(true);
+  // Local terrace surface (T0) sits at y = 0.5.
+  hubRoot.position.set(0, DECK_Y - 0.5 * hubScale, HUB_CENTER_Z);
+  hubRoot.updateMatrixWorld(true);
+
+  pavilionRoot.add(exploreRoot, academyRoot, spawnRoot, spaRoot, hubRoot);
 
   // Our toon/material + texture pipeline across all four islands. None of
   // Raoul's raw PBR look survives; clouds/water/crystals are visual-only.
@@ -1308,6 +1355,14 @@ Promise.all([
     {
       passThrough: /water|fall|foam|flowerWhite_transparent|transparent_glow/i,
       castShadow: false,
+    }
+  );
+  prepareBuilding(
+    hubRoot,
+    {
+      // Clouds, underside rocks, flowers and the hologram stay visual-only.
+      passThrough: /cloud|rock|moss|flower|holo|sweep|logo_radar/i,
+      castShadow: true,
     }
   );
 
@@ -1334,6 +1389,7 @@ Promise.all([
   const academyStone = stoneBox(academyRoot, ['Cream_Stone']);
   const exploreStone = stoneBox(exploreRoot, ['IslandSlab_Rim']);
   const spaStone = stoneBox(spaRoot, ['Deck']);
+  const hubStone = stoneBox(hubRoot, ['marble']);
 
   function addBridge({ near, far, axis }) {
     const bridge = bridgeGltf.scene.clone(true);
@@ -1358,6 +1414,8 @@ Promise.all([
   addBridge({ near: spawnStone.max.x, far: exploreStone.min.x, axis: 'x' });
   // Plaza -> sky spa island (-X gate, the other side of the hub).
   addBridge({ near: spawnStone.min.x, far: spaStone.max.x, axis: 'x' });
+  // Plaza -> PLOTOS floating hub (+Z gate — the last open gate).
+  addBridge({ near: spawnStone.max.z, far: hubStone.min.z, axis: 'z' });
 
   // Warm lamps around the spawn plaza rim (world-space so sizing is stable).
   for (let i = 0; i < 8; i++) {
@@ -1379,6 +1437,9 @@ Promise.all([
   // Academy: its built-in holographic briefcase screen is the natural click
   // target, so the modal matches the screen the visitor actually sees.
   collectScreenMeshes(academyRoot, ['Holo_Screen']);
+
+  // PLOTOS floating hub: its 'holo' screen opens the same fantasy modal.
+  collectScreenMeshes(hubRoot, ['holo']);
 
   pavilionRoot.updateMatrixWorld(true);
 
@@ -1447,9 +1508,27 @@ Promise.all([
     getNight: () => currentNightFactor,
   });
 
+  // Living blue/cyan layer for the newly bridged PLOTOS floating hub.
+  if (hubVFX) {
+    hubVFX.dispose();
+    hubVFX = null;
+  }
+  hubVFX = createHubVFX({
+    scene,
+    hubRoot,
+    camera,
+    renderer,
+    getNight: () => currentNightFactor,
+    canInteract: () =>
+      exploreMode !== 'fps' &&
+      !document.querySelector('.modal-overlay.is-open'),
+    isScreenClick: pickModalScreen,
+  });
+
   if (new URLSearchParams(window.location.search).has('debug')) {
     window.__TES3D_VFX__ = fantasyVFX;
     window.__TES3D_SPA_VFX__ = spaVFX;
+    window.__TES3D_HUB_VFX__ = hubVFX;
   }
 
   loadingOverlay.classList.add('hidden');
@@ -1594,9 +1673,11 @@ const TELEPORT_SPOTS = {
   academy: { name: 'Career Academy', x: 0, z: ACADEMY_CENTER_Z + 2.4, look: 'academy' },
   explore: { name: 'Explore Pavilion', x: EXPLORE_CENTER_X - 1.6, z: 0, look: 'explore' },
   spa: { name: 'Sky Spa', x: SPA_CENTER_X + 5.2, z: 0, look: 'spa' },
+  hub: { name: 'Plotos Hub', x: 0, z: HUB_CENTER_Z - 4.0, look: 'hub' },
   bridgeNorth: { name: 'North Bridge', x: 0, z: -13, look: 'academy' },
   bridgeEast: { name: 'East Bridge', x: 13, z: 0, look: 'explore' },
   bridgeWest: { name: 'West Bridge', x: -13, z: 0, look: 'spa' },
+  bridgeSouth: { name: 'South Bridge', x: 0, z: 13, look: 'hub' },
 };
 
 const teleportButtons = document.querySelectorAll('.teleport-btn');
@@ -1635,7 +1716,8 @@ function frameCameraOnCharacter(spot) {
       spot.look === 'spa' ? SPA_CENTER_X : 0;
     const lookZ =
       spot.look === 'explore' ? 0 :
-      spot.look === 'spa' ? 0 : ACADEMY_CENTER_Z;
+      spot.look === 'spa' ? 0 :
+      spot.look === 'hub' ? HUB_CENTER_Z : ACADEMY_CENTER_Z;
     camera.lookAt(lookX, characterGroup.position.y + EYE_HEIGHT, lookZ);
     return;
   }
@@ -1968,11 +2050,13 @@ const WALK_DISCS = [
   { x: 0, z: ACADEMY_CENTER_Z, r: 6.95 },
   { x: EXPLORE_CENTER_X, z: 0, r: 6.95 },
   { x: SPA_CENTER_X, z: 0, r: 6.95 },
+  { x: 0, z: HUB_CENTER_Z, r: 6.95 },
 ];
 const WALK_CORRIDORS = [
   { x0: -1.45, x1: 1.45, z0: ACADEMY_CENTER_Z, z1: SPAWN_CENTER_Z },
   { x0: 0, x1: EXPLORE_CENTER_X, z0: -1.45, z1: 1.45 },
   { x0: SPA_CENTER_X, x1: 0, z0: -1.45, z1: 1.45 },
+  { x0: -1.45, x1: 1.45, z0: SPAWN_CENTER_Z, z1: HUB_CENTER_Z },
 ];
 
 function hasSupportAt(x, z) {
@@ -2355,6 +2439,9 @@ function animate() {
   // Sky spa layer (water, waterfall splash, steam, motes, swaying plants).
   if (spaVFX) spaVFX.update(elapsed, dt);
 
+  // Lightweight blue/cyan magic around the PLOTOS floating hub.
+  if (hubVFX) hubVFX.update(elapsed, dt);
+
   composer.render();
 }
 animate();
@@ -2371,6 +2458,10 @@ window.addEventListener('pagehide', () => {
   if (spaVFX) {
     spaVFX.dispose();
     spaVFX = null;
+  }
+  if (hubVFX) {
+    hubVFX.dispose();
+    hubVFX = null;
   }
   scene.traverse((obj) => {
     if (obj.geometry) obj.geometry.dispose();
